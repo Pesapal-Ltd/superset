@@ -22,6 +22,7 @@ These tests mock Database.execute() to test the MCP tool's parameter mapping
 and response conversion logic.
 """
 
+import base64
 import logging
 from decimal import Decimal
 from typing import Any
@@ -29,7 +30,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pandas as pd
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from jinja2.exceptions import TemplateSyntaxError
 from superset_core.queries.types import QueryResult, QueryStatus, StatementResult
@@ -42,6 +43,7 @@ from superset.exceptions import (
 )
 from superset.mcp_service.app import mcp
 from superset.mcp_service.sql_lab.schemas import ColumnInfo
+from superset.mcp_service.utils.serialization import BINARY_PREFIX
 
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
@@ -141,6 +143,23 @@ def _mock_database(
     return database
 
 
+@pytest.mark.asyncio
+async def test_execute_sql_limit_schema_is_a_safety_cap(mcp_server: FastMCP) -> None:
+    """The published MCP schema must describe a cap, not a SQL LIMIT override."""
+    async with Client(mcp_server) as client:
+        tools = await client.list_tools()
+    tool = next(tool for tool in tools if tool.name == "execute_sql")
+    request_schema = tool.inputSchema["properties"]["request"]
+    limit_schema = request_schema["properties"]["limit"]
+    assert limit_schema["default"] is None
+    description = limit_schema["description"]
+    assert "Maximum rows returned by the last statement." in description
+    assert "caps its outer LIMIT at min(SQL LIMIT, this value)" in description
+    assert "Never raises stricter SQL limits" in description
+    assert "Omitted: respects SQL LIMIT" in description
+    assert "overrides any SQL LIMIT" not in description
+
+
 class TestExecuteSql:
     """Tests for execute_sql MCP tool."""
 
@@ -180,6 +199,8 @@ class TestExecuteSql:
             assert len(data["columns"]) == 2
             assert data["columns"][0]["name"] == "id"
             assert data["execution_time"] > 0
+            assert data["statements"][0]["data"] is None
+            assert data["statements"][0]["executed_sql"] is None
 
             # Verify Database.execute() was called with correct QueryOptions
             mock_database.execute.assert_called_once()
@@ -749,16 +770,15 @@ class TestExecuteSql:
             assert data["rows"] == [{"b": 2}]
             assert data["row_count"] == 1
 
-            # Per-statement data should be present for both statements
+            # Earlier results remain nested; the last result is only at the top level
             assert data["statements"][0]["data"] is not None
             assert data["statements"][0]["data"]["rows"] == [{"a": 1}]
             assert len(data["statements"][0]["data"]["columns"]) == 1
             assert data["statements"][0]["data"]["columns"][0]["name"] == "a"
 
-            assert data["statements"][1]["data"] is not None
-            assert data["statements"][1]["data"]["rows"] == [{"b": 2}]
-            assert len(data["statements"][1]["data"]["columns"]) == 1
-            assert data["statements"][1]["data"]["columns"][0]["name"] == "b"
+            assert data["statements"][1]["data"] is None
+            assert data["columns"][0]["name"] == "b"
+            assert all(stmt["executed_sql"] is None for stmt in data["statements"])
 
             # Warning should be present for multi-data-bearing queries
             assert data["multi_statement_warning"] is not None
@@ -842,10 +862,9 @@ class TestExecuteSql:
             assert "id" in column_names
             assert "amount" in column_names
 
-            # SET statement should have no data, SELECT should have data
+            # SET has no data; SELECT data is only at the top level
             assert data["statements"][0]["data"] is None
-            assert data["statements"][1]["data"] is not None
-            assert len(data["statements"][1]["data"]["rows"]) == 2
+            assert data["statements"][1]["data"] is None
 
             # No warning since only one data-bearing statement
             assert data["multi_statement_warning"] is None
@@ -940,6 +959,7 @@ class TestExecuteSql:
                     data=pd.DataFrame([{"total_revenue": 12345.67}]),
                     row_count=1,
                     execution_time_ms=7.0,
+                    truncated=True,
                 ),
             ],
             query_id=None,
@@ -969,22 +989,23 @@ class TestExecuteSql:
             assert data["rows"] == [{"total_revenue": 12345.67}]
             assert data["row_count"] == 1
 
-            # Both statements should have per-statement data
+            # Both statements retain metadata
             assert len(data["statements"]) == 2
 
             # First statement's data is accessible
             first_stmt = data["statements"][0]
+            assert first_stmt["truncated"] is False
             assert first_stmt["data"] is not None
             assert first_stmt["data"]["rows"] == [{"order_count": 42}]
             assert len(first_stmt["data"]["columns"]) == 1
             assert first_stmt["data"]["columns"][0]["name"] == "order_count"
 
-            # Second statement's data is accessible
+            # Second statement's data is only at the top level
             second_stmt = data["statements"][1]
-            assert second_stmt["data"] is not None
-            assert second_stmt["data"]["rows"] == [{"total_revenue": 12345.67}]
-            assert len(second_stmt["data"]["columns"]) == 1
-            assert second_stmt["data"]["columns"][0]["name"] == "total_revenue"
+            assert second_stmt["truncated"] is True
+            assert second_stmt["data"] is None
+            assert len(data["columns"]) == 1
+            assert data["columns"][0]["name"] == "total_revenue"
 
             # Warning should tell LLM to check statements array
             assert data["multi_statement_warning"] is not None
@@ -1154,8 +1175,11 @@ class TestExecuteSql:
             row = data["rows"][0]
             # UTF-8 decodable bytes should become string
             assert row["utf8_data"] == "hello world"
-            # Non-UTF-8 bytes should become hex
-            assert row["binary_data"] == "000102ff"
+            # Non-UTF-8 bytes are base64-encoded rather than failing the call
+            assert (
+                row["binary_data"]
+                == BINARY_PREFIX + base64.b64encode(b"\x00\x01\x02\xff").decode()
+            )
 
     @patch("superset.security_manager")
     @patch("superset.db")
@@ -1215,53 +1239,55 @@ class TestExecuteSql:
             assert isinstance(row["price"], float)
 
 
-class TestSanitizeRowValues:
-    """Unit tests for _sanitize_row_values helper function."""
+class TestStatementRowSanitization:
+    """Row values are made JSON-safe by the response schema itself, so every
+    tool that returns rows gets the same treatment."""
 
-    def test_sanitize_utf8_bytes(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
+    @staticmethod
+    def _rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        from superset.mcp_service.sql_lab.tool.execute_sql import (
+            _data_to_statement_data,
+        )
 
-        rows = [{"data": b"hello"}]
-        _sanitize_row_values(rows)
-        assert rows[0]["data"] == "hello"
+        return _data_to_statement_data(rows).rows
 
-    def test_sanitize_non_utf8_bytes(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
+    def test_utf8_bytes_decode_to_text(self):
+        assert self._rows([{"data": b"hello"}])[0]["data"] == "hello"
 
-        rows = [{"data": b"\x00\xff"}]
-        _sanitize_row_values(rows)
-        assert rows[0]["data"] == "00ff"
+    def test_non_utf8_bytes_are_base64_encoded(self):
+        value = self._rows([{"data": b"\x00\xff"}])[0]["data"]
+        assert value == BINARY_PREFIX + base64.b64encode(b"\x00\xff").decode()
 
-    def test_sanitize_memoryview(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
+    def test_memoryview_is_handled(self):
+        assert self._rows([{"data": memoryview(b"test")}])[0]["data"] == "test"
 
-        rows = [{"data": memoryview(b"test")}]
-        _sanitize_row_values(rows)
-        assert rows[0]["data"] == "test"
+    def test_decimal_becomes_float(self):
+        row = self._rows([{"price": Decimal("19.99"), "count": Decimal("42")}])[0]
+        assert row["price"] == 19.99
+        assert isinstance(row["price"], float)
+        assert row["count"] == 42.0
 
-    def test_sanitize_decimal(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
+    def test_missing_values_become_none(self):
+        """The old tool-level helper stringified NaT to "NaT"."""
+        row = self._rows([{"ts": pd.NaT, "ratio": float("nan")}])[0]
+        assert row["ts"] is None
+        assert row["ratio"] is None
 
-        rows = [{"price": Decimal("19.99"), "count": Decimal("42")}]
-        _sanitize_row_values(rows)
-        assert rows[0]["price"] == 19.99
-        assert isinstance(rows[0]["price"], float)
-        assert rows[0]["count"] == 42.0
+    def test_nested_containers_are_sanitized(self):
+        """The old tool-level helper skipped list and dict values, which is how
+        binary data still reached the serializer."""
+        row = self._rows([{"payload": {"blob": b"\xff"}, "items": [b"\xff"]}])[0]
+        assert row["payload"]["blob"].startswith(BINARY_PREFIX)
+        assert row["items"][0].startswith(BINARY_PREFIX)
 
-    def test_sanitize_custom_type_uses_str(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
-
+    def test_custom_type_uses_str(self):
         class CustomType:
             def __str__(self):
                 return "custom_value"
 
-        rows = [{"data": CustomType()}]
-        _sanitize_row_values(rows)
-        assert rows[0]["data"] == "custom_value"
+        assert self._rows([{"data": CustomType()}])[0]["data"] == "custom_value"
 
     def test_preserves_json_serializable_types(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
-
         rows = [
             {
                 "str_val": "hello",
@@ -1273,33 +1299,10 @@ class TestSanitizeRowValues:
                 "dict_val": {"a": 1},
             }
         ]
-        original = [dict(row) for row in rows]
-        _sanitize_row_values(rows)
-        assert rows == original
+        assert self._rows(rows) == rows
 
-    def test_sanitize_empty_rows(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
-
-        rows: list[dict[str, Any]] = []
-        _sanitize_row_values(rows)
-        assert rows == []
-
-    def test_sanitize_mixed_types_in_single_row(self):
-        from superset.mcp_service.sql_lab.tool.execute_sql import _sanitize_row_values
-
-        rows = [
-            {
-                "id": 1,
-                "name": "test",
-                "price": Decimal("9.99"),
-                "blob": b"\x00\x01\x02\xff",
-            }
-        ]
-        _sanitize_row_values(rows)
-        assert rows[0]["id"] == 1
-        assert rows[0]["name"] == "test"
-        assert rows[0]["price"] == 9.99
-        assert rows[0]["blob"] == "000102ff"
+    def test_empty_rows(self):
+        assert self._rows([]) == []
 
 
 class TestExecuteSqlOAuth2:
@@ -1643,3 +1646,144 @@ class TestDestructiveDDLBlocking:
             assert data["success"] is False
             assert "Destructive DDL" in data["error"]
             ddl_mocks.execute.assert_not_called()
+
+    @staticmethod
+    def _notification_collector() -> tuple[list[str], Any]:
+        notifications: list[str] = []
+
+        async def log_handler(message: object) -> None:
+            notifications.append(str(getattr(message, "data", message)))
+
+        return notifications, log_handler
+
+    @pytest.mark.asyncio
+    async def test_parse_failure_hides_exception_text(self, ddl_mocks, mcp_server):
+        """The DDL pre-check never sends the parser's exception text to ctx."""
+        import sys
+
+        leak_marker = "password=hunter2 host=db.internal"
+        execute_sql_mod = sys.modules["superset.mcp_service.sql_lab.tool.execute_sql"]
+        notifications, log_handler = self._notification_collector()
+        with patch.object(
+            execute_sql_mod,
+            "SQLScript",
+            side_effect=Exception(f"parse error {leak_marker}"),
+        ):
+            async with Client(mcp_server, log_handler=log_handler) as client:
+                result = await client.call_tool(
+                    "execute_sql",
+                    {"request": {"database_id": 1, "sql": "SELECT 1"}},
+                )
+        data = result.structured_content
+        assert data["success"] is False
+        assert "could not be parsed" in data["error"]
+        assert leak_marker not in str(data)
+        assert not any(leak_marker in text for text in notifications)
+        assert any(
+            "DDL pre-check failed to parse SQL, blocking query" in text
+            for text in notifications
+        )
+        ddl_mocks.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_execution_failure_hides_exception_text(self, ddl_mocks, mcp_server):
+        """An unexpected execution failure is re-raised without ctx leaking it."""
+        leak_marker = "password=hunter2 host=db.internal"
+        ddl_mocks.execute.side_effect = RuntimeError(f"driver failure {leak_marker}")
+        notifications, log_handler = self._notification_collector()
+        async with Client(mcp_server, log_handler=log_handler) as client:
+            # The raised error is rendered by the error-handling middleware.
+            with pytest.raises(ToolError):
+                await client.call_tool(
+                    "execute_sql",
+                    {"request": {"database_id": 1, "sql": "SELECT 1"}},
+                )
+        assert not any(leak_marker in text for text in notifications)
+        assert any(
+            "SQL execution failed" in text and "database_id=1" in text
+            for text in notifications
+        )
+
+    @pytest.mark.parametrize("guest", [False, True])
+    @pytest.mark.asyncio
+    async def test_engine_error_reaches_signed_in_users_only(
+        self, ddl_mocks, mcp_server, guest
+    ):
+        """The engine error of a failed query reaches signed-in users only.
+
+        Embedded guests get the generic message, as from the HTTP API.
+        """
+        from superset.exceptions import SupersetGenericDBErrorException
+        from superset.utils.error_sanitization import GENERIC_ERROR_MESSAGE
+
+        engine_error = "relation does not exist password=hunter2 host=db.internal"
+        ddl_mocks.execute.side_effect = SupersetGenericDBErrorException(engine_error)
+        notifications, log_handler = self._notification_collector()
+        with patch(
+            "superset.utils.error_sanitization.is_sanitization_required",
+            return_value=guest,
+        ):
+            async with Client(mcp_server, log_handler=log_handler) as client:
+                with pytest.raises(ToolError):
+                    await client.call_tool(
+                        "execute_sql",
+                        {"request": {"database_id": 1, "sql": "SELECT 1"}},
+                    )
+        reported = [text for text in notifications if "SQL execution failed" in text]
+        assert reported
+        if guest:
+            assert not any(engine_error in text for text in notifications)
+            assert all(str(GENERIC_ERROR_MESSAGE) in text for text in reported)
+        else:
+            assert all(
+                f"SQL execution failed: {engine_error}" in text for text in reported
+            )
+
+
+@pytest.mark.asyncio
+async def test_ddl_guard_reads_partitions_in_the_selected_schema(app_context) -> None:
+    """
+    The destructive-SQL guard renders the template, which runs partition
+    macros; they read the table in the request's schema, the one the access
+    check qualified, not the table of the same name in the default schema.
+    """
+    import sys
+
+    from superset.db_engine_specs.presto import PrestoEngineSpec
+    from superset.extensions import feature_flag_manager
+    from superset.mcp_service.sql_lab.schemas import ExecuteSqlRequest
+    from superset.models.core import Database
+    from superset.sql.parse import Table
+
+    execute_sql_mod = sys.modules["superset.mcp_service.sql_lab.tool.execute_sql"]
+    database = Database(database_name="presto_db", sqlalchemy_uri="presto://host/hive")
+    request = ExecuteSqlRequest(
+        database_id=1,
+        sql="SELECT * FROM t WHERE ds = '{{ presto.latest_partition('t') }}'",
+        catalog="hive",
+        schema_name="selected",
+    )
+    ctx = MagicMock()
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    ctx.error = _noop
+    with (
+        patch.object(
+            PrestoEngineSpec,
+            "latest_partition",
+            return_value=(["ds"], ["2024-01-01"]),
+        ) as latest_partition,
+        patch.object(
+            feature_flag_manager,
+            "get_feature_flags",
+            return_value={"ENABLE_TEMPLATE_PROCESSING": True},
+        ),
+    ):
+        result = await execute_sql_mod._validate_non_destructive_sql(
+            request, ctx, database, request.sql, {}
+        )
+
+    assert result is None
+    assert latest_partition.call_args.kwargs["table"] == Table("t", "selected", "hive")

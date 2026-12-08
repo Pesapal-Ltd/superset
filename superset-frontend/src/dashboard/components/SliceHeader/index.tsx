@@ -50,6 +50,8 @@ import {
 } from '@superset-ui/core/components';
 import { useSelector } from 'react-redux';
 import SliceHeaderControls from 'src/dashboard/components/SliceHeaderControls';
+import ViewListExtension from 'src/components/ViewListExtension';
+import { ViewLocations } from 'src/core/viewLocations';
 import { useIsMobile } from 'src/hooks/useIsMobile';
 import { SliceHeaderControlsProps } from 'src/dashboard/components/SliceHeaderControls/types';
 import MemoizedFiltersBadge from 'src/dashboard/components/FiltersBadge';
@@ -69,6 +71,9 @@ type SliceHeaderProps = SliceHeaderControlsProps & {
   annotationQuery?: object;
   annotationError?: object;
   sliceName?: string;
+  // Display-only localized name. Shown when not editing; editing always
+  // operates on the canonical sliceName.
+  localizedName?: string | null;
   filters: object;
   handleToggleFullSize: () => void;
   formData: object;
@@ -118,7 +123,7 @@ const ChartHeaderStyles = styled.div`
     & > .header-controls {
       display: flex;
       align-items: center;
-      height: 24px;
+      min-height: 24px;
     }
 
     .dropdown.btn-group {
@@ -166,11 +171,13 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
       annotationQuery = {},
       annotationError = {},
       cachedDttm = null,
+      cacheTimeout = null,
       queriedDttm = null,
       updatedDttm = null,
       isCached = [],
       isExpanded = false,
       sliceName = '',
+      localizedName,
       supersetCanExplore = false,
       supersetCanShare = false,
       supersetCanDownload = false,
@@ -182,6 +189,7 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
       dashboardId,
       addSuccessToast,
       addDangerToast,
+      addWarningToast,
       handleToggleFullSize,
       isFullSize,
       chartStatus,
@@ -212,11 +220,12 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
       ({ dashboardInfo }) => dashboardInfo.crossFiltersEnabled,
     );
 
-    // Resolve {FilterName} placeholders in the title with active filter values.
-    // Always call the hook with the full sliceName so its memoisation is stable.
-    // In edit mode we show the raw template so users can modify it.
+    // Editing operates on the canonical name; display localizes, then resolves
+    // {FilterName} placeholders with active filter values. Always call the hook
+    // with the stable name so its memoisation is consistent.
+    const displayName = editMode ? sliceName : (localizedName ?? sliceName);
     const resolvedTitle = useDynamicTitle(
-      sliceName,
+      displayName,
       chartId ?? slice?.slice_id ?? 0,
     );
     const displayTitle = editMode ? sliceName : resolvedTitle;
@@ -316,6 +325,10 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
               />
             </div>
           </Tooltip>
+          <ViewListExtension
+            viewId={ViewLocations.dashboard.chartNameCell}
+            viewProps={{ assetId: slice.slice_id }}
+          />
           {!!Object.values(annotationQuery).length && (
             <Tooltip
               id="annotations-loading-tooltip"
@@ -410,6 +423,7 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
                   isCached={isCached}
                   isExpanded={isExpanded}
                   cachedDttm={cachedDttm}
+                  cacheTimeout={cacheTimeout}
                   queriedDttm={queriedDttm}
                   updatedDttm={updatedDttm}
                   toggleExpandSlice={toggleExpandSlice}
@@ -428,6 +442,7 @@ const SliceHeader = forwardRef<HTMLDivElement, SliceHeaderProps>(
                   dashboardId={dashboardId}
                   addSuccessToast={addSuccessToast}
                   addDangerToast={addDangerToast}
+                  addWarningToast={addWarningToast}
                   handleToggleFullSize={handleToggleFullSize}
                   isFullSize={isFullSize}
                   isDescriptionExpanded={isExpanded}

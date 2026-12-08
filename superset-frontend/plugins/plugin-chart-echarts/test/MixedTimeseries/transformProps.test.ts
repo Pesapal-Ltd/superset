@@ -28,6 +28,7 @@ import {
   VizType,
   ChartDataResponseResult,
   TimeGranularity,
+  SMART_DATE_ID,
   TooltipTruncationMode,
 } from '@superset-ui/core';
 import { GenericDataType } from '@apache-superset/core/common';
@@ -38,6 +39,7 @@ import {
   LabelPositionEnum,
 } from '../../src';
 import transformProps from '../../src/MixedTimeseries/transformProps';
+import * as formatters from '../../src/utils/formatters';
 import {
   DEFAULT_FORM_DATA,
   EchartsMixedTimeseriesFormData,
@@ -119,6 +121,7 @@ const formData: EchartsMixedTimeseriesFormData = {
   minorTicks: false,
   gridlines: true,
   axisTicks: true,
+  valueAxisLabels: true,
   opacity: 0,
   opacityB: 0,
   orderDesc: false,
@@ -129,6 +132,7 @@ const formData: EchartsMixedTimeseriesFormData = {
   legendOrientation: LegendOrientation.Top,
   legendType: LegendType.Scroll,
   showLegend: false,
+  showSelectorLegend: false,
   showValue: false,
   showValueB: false,
   stack: true,
@@ -216,7 +220,9 @@ test('bar value labels retain their legacy outside position', () => {
   expect(barSeries).not.toHaveLength(0);
   barSeries.forEach(series => {
     expect(series.label).toMatchObject({ show: true, position: 'top' });
-    expect(series.labelLayout).toBeUndefined();
+    // The legacy outside position is kept; the layout callback only applies
+    // the legibility floor (suppressing labels on sub-floor segments).
+    expect(typeof series.labelLayout).toBe('function');
   });
 });
 
@@ -542,6 +548,143 @@ test('threads labelPosition and labelPositionB to series A and B', () => {
 
   expect(seriesA?.label?.position).toBe(LabelPositionEnum.Inside);
   expect(seriesB?.label?.position).toBe(LabelPositionEnum.Bottom);
+});
+
+function formatFirstValueLabels(series: SeriesOption[]) {
+  const labels: Record<string, string | number | undefined> = {};
+  // ECharts passes each series' position in the rendered series array.
+  series.forEach((option, seriesIndex) => {
+    const formatter = (option as SeriesWithLabelFormatter).label?.formatter;
+    if (formatter) {
+      labels[String(option.name)] = formatter({
+        dataIndex: 0,
+        seriesIndex,
+        seriesName: String(option.name),
+        value: (option.data as [number, number][])[0],
+      });
+    }
+  });
+  return labels;
+}
+
+test('shows the Query B stack total on its topmost series', () => {
+  const chartProps = createEchartsTimeseriesTestChartProps<
+    EchartsMixedTimeseriesFormData,
+    EchartsMixedTimeseriesProps
+  >({
+    ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+    defaultQueriesData: queriesData,
+    formData: {
+      ...formData,
+      showQueryIdentifiers: true,
+      stack: false,
+      showValueB: true,
+      onlyTotalB: true,
+    },
+    queriesData,
+  });
+
+  const { echartOptions } = transformProps(chartProps);
+
+  expect(
+    formatFirstValueLabels(echartOptions.series as SeriesOption[]),
+  ).toMatchObject({
+    'sum__num (Query B), girl': '',
+    'sum__num (Query B), boy': '3',
+  });
+});
+
+test('keeps the Query A stack total on its topmost series when annotations are shown', () => {
+  const formula: FormulaAnnotationLayer = {
+    name: 'My Formula',
+    annotationType: AnnotationType.Formula,
+    value: 'x*2',
+    style: AnnotationStyle.Solid,
+    show: true,
+    showLabel: false,
+  };
+  const chartProps = createEchartsTimeseriesTestChartProps<
+    EchartsMixedTimeseriesFormData,
+    EchartsMixedTimeseriesProps
+  >({
+    ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+    defaultQueriesData: queriesData,
+    formData: {
+      ...formData,
+      annotationLayers: [formula],
+      showQueryIdentifiers: true,
+      seriesType: EchartsTimeseriesSeriesType.Bar,
+      showValue: true,
+      onlyTotal: true,
+    },
+    queriesData,
+  });
+
+  const { echartOptions } = transformProps(chartProps);
+
+  expect(
+    formatFirstValueLabels(echartOptions.series as SeriesOption[]),
+  ).toMatchObject({
+    'sum__num (Query A), girl': '',
+    'sum__num (Query A), boy': '3',
+  });
+});
+
+test('keeps the stack total on the topmost series when confidence bands are dropped', () => {
+  const timestamp = 1704067200000;
+  const queryAData = createTestQueryData(
+    [
+      {
+        __timestamp: timestamp,
+        a: 1,
+        a__yhat_lower: 0.5,
+        a__yhat_upper: 1.5,
+        b: 2,
+      },
+    ],
+    {
+      colnames: ['__timestamp', 'a', 'a__yhat_lower', 'a__yhat_upper', 'b'],
+      coltypes: [
+        GenericDataType.Temporal,
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+      ],
+    },
+  );
+  const queryBData = createTestQueryData([{ __timestamp: timestamp, c: 5 }], {
+    colnames: ['__timestamp', 'c'],
+    coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+  });
+  const chartProps = createEchartsTimeseriesTestChartProps<
+    EchartsMixedTimeseriesFormData,
+    EchartsMixedTimeseriesProps
+  >({
+    ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+    defaultQueriesData: [queryAData, queryBData],
+    formData: {
+      ...formData,
+      groupby: [],
+      groupbyB: [],
+      metrics: ['a', 'a__yhat_lower', 'a__yhat_upper', 'b'],
+      metricsB: ['c'],
+      showValue: true,
+      showValueB: true,
+      onlyTotal: true,
+      onlyTotalB: true,
+      stack: true,
+      stackB: true,
+      x_axis: '__timestamp',
+    },
+    queriesData: [queryAData, queryBData],
+  });
+
+  const { echartOptions } = transformProps(chartProps);
+
+  expect(
+    formatFirstValueLabels(echartOptions.series as SeriesOption[]),
+  ).toEqual({ a: '3', b: '', c: '5' });
 });
 
 describe('legend sorting', () => {
@@ -898,6 +1041,49 @@ test('xAxisForceCategorical forces Category axis regardless of Numeric coltype',
   expect(xAxis.type).toBe(AxisType.Category);
 });
 
+test('the x-axis data-extent scan stays behind the Time-axis check', () => {
+  // The data-extent scan coerces every record's x value, so it is only worth
+  // running for the Time axis, whose padded ticks are the ones that need
+  // flooring. On any other axis type the result is never read, and walking
+  // the records on each render is pure overhead.
+  const nonTemporalRows = [
+    { __timestamp: 1745784000000, metric: 10 },
+    { __timestamp: 1745870400000, metric: 20 },
+  ];
+  const nonTemporalQueryData = createTestQueryData(nonTemporalRows, {
+    colnames: ['__timestamp', 'metric'],
+    coltypes: [GenericDataType.Numeric, GenericDataType.Numeric],
+    label_map: { __timestamp: ['__timestamp'], metric: ['metric'] },
+  });
+  const nonTemporalProps = createEchartsTimeseriesTestChartProps<
+    EchartsMixedTimeseriesFormData,
+    EchartsMixedTimeseriesProps
+  >({
+    ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+    defaultQueriesData: [nonTemporalQueryData, nonTemporalQueryData],
+    formData: {
+      ...formData,
+      x_axis: '__timestamp',
+      metrics: ['metric'],
+      metricsB: ['metric'],
+      groupby: [],
+      groupbyB: [],
+    },
+    queriesData: [nonTemporalQueryData, nonTemporalQueryData],
+  });
+
+  const getXAxisDomainSpy = jest.spyOn(formatters, 'getXAxisDomain');
+  try {
+    const { echartOptions } = transformProps(nonTemporalProps);
+    const xAxis = echartOptions.xAxis as { type: string };
+
+    expect(xAxis.type).not.toBe(AxisType.Time);
+    expect(getXAxisDomainSpy).not.toHaveBeenCalled();
+  } finally {
+    getXAxisDomainSpy.mockRestore();
+  }
+});
+
 // labelMap/labelMapB must be keyed by the rendered series names or the
 // cross-filter/drill lookups in EchartsMixedTimeseries miss (#41622);
 // see the re-key comment in transformProps.ts.
@@ -1021,7 +1207,6 @@ test('tooltip resolves per-metric formats through the display-keyed label map', 
   const html = formatter({
     value: [599616000000, 0.5],
     seriesId: 'sum__num, boy',
-    marker: '',
     color: '#333',
   });
 
@@ -1083,7 +1268,6 @@ test('tooltip resolves per-metric formats for secondary-query series', () => {
   const html = formatter({
     value: [599616000000, 2.5],
     seriesId: 'count__num, boy',
-    marker: '',
     color: '#333',
   });
 
@@ -1512,6 +1696,200 @@ test('regression #37921: multi-metric Query A with groupby does not duplicate fi
   }
 });
 
+// With "Truncate Metric", the backend returns dimension-only column names for
+// a single-metric query with dimensions, as in defaultQueryRows (#38190).
+function getSeriesNamesPerQuery(
+  formDataOverrides: Partial<EchartsMixedTimeseriesFormData>,
+  {
+    queryAData = createTestQueryData(defaultQueryRows, {
+      label_map: defaultLabelMap,
+    }),
+    queryBData = createTestQueryData(defaultQueryRows, {
+      label_map: defaultLabelMap,
+    }),
+  }: {
+    queryAData?: ChartDataResponseResult;
+    queryBData?: ChartDataResponseResult;
+  } = {},
+) {
+  const chartProps = createEchartsTimeseriesTestChartProps<
+    EchartsMixedTimeseriesFormData,
+    EchartsMixedTimeseriesProps
+  >({
+    ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+    defaultQueriesData: [queryAData, queryBData],
+    formData: { ...formData, ...formDataOverrides },
+    queriesData: [queryAData, queryBData],
+  });
+  const transformed = transformProps(chartProps);
+  const names = (transformed.echartOptions.series as SeriesOption[]).map(
+    series => String(series.name),
+  );
+  return {
+    transformed,
+    namesA: names.slice(0, transformed.seriesBreakdown).sort(),
+    namesB: names.slice(transformed.seriesBreakdown).sort(),
+  };
+}
+
+test('truncate metric renders dimension-only series names when the queries do not share them', () => {
+  const stateQueryData = createTestQueryData(
+    [
+      { CA: 5, NY: 6, ds: 599616000000 },
+      { CA: 7, NY: 8, ds: 599916000000 },
+    ],
+    { label_map: { ds: ['ds'], CA: ['CA'], NY: ['NY'] } },
+  );
+  const { transformed, namesA, namesB } = getSeriesNamesPerQuery(
+    { groupbyB: ['state'], truncateMetric: true, truncateMetricB: true },
+    { queryBData: stateQueryData },
+  );
+
+  expect(namesA).toEqual(['boy', 'girl']);
+  expect(namesB).toEqual(['CA', 'NY']);
+  expect(transformed.labelMap).toEqual({ boy: ['boy'], girl: ['girl'] });
+  expect(transformed.labelMapB).toEqual({ CA: ['CA'], NY: ['NY'] });
+});
+
+test('truncate metric keeps only the query identifiers when they are shown', () => {
+  const { namesA, namesB } = getSeriesNamesPerQuery({
+    showQueryIdentifiers: true,
+    truncateMetric: true,
+    truncateMetricB: true,
+  });
+
+  expect(namesA).toEqual(['boy (Query A)', 'girl (Query A)']);
+  expect(namesB).toEqual(['boy (Query B)', 'girl (Query B)']);
+});
+
+test('truncate metric keeps the metric when both queries would render the same series names', () => {
+  const { namesA, namesB } = getSeriesNamesPerQuery({
+    metricsB: ['avg__num'],
+    truncateMetric: true,
+    truncateMetricB: true,
+  });
+
+  expect(namesA).toEqual(['sum__num, boy', 'sum__num, girl']);
+  expect(namesB).toEqual(['avg__num, boy', 'avg__num, girl']);
+});
+
+test('truncate metric applies to each query on its own', () => {
+  const untruncatedQueryData = createTestQueryData(
+    [
+      { 'avg__num, boy': 1, 'avg__num, girl': 2, ds: 599616000000 },
+      { 'avg__num, boy': 3, 'avg__num, girl': 4, ds: 599916000000 },
+    ],
+    {
+      label_map: {
+        ds: ['ds'],
+        'avg__num, boy': ['avg__num', 'boy'],
+        'avg__num, girl': ['avg__num', 'girl'],
+      },
+    },
+  );
+  const { namesA, namesB } = getSeriesNamesPerQuery(
+    { metricsB: ['avg__num'], truncateMetric: true, truncateMetricB: false },
+    { queryBData: untruncatedQueryData },
+  );
+
+  expect(namesA).toEqual(['boy', 'girl']);
+  expect(namesB).toEqual(['avg__num, boy', 'avg__num, girl']);
+});
+
+test('truncate metric keeps the metric on both queries when they share only some series names', () => {
+  const queryAData = createTestQueryData(
+    [
+      { CA: 1, NY: 2, ds: 599616000000 },
+      { CA: 3, NY: 4, ds: 599916000000 },
+    ],
+    { label_map: { ds: ['ds'], CA: ['CA'], NY: ['NY'] } },
+  );
+  const queryBData = createTestQueryData(
+    [
+      { NY: 5, TX: 6, ds: 599616000000 },
+      { NY: 7, TX: 8, ds: 599916000000 },
+    ],
+    { label_map: { ds: ['ds'], NY: ['NY'], TX: ['TX'] } },
+  );
+  const { namesA, namesB } = getSeriesNamesPerQuery(
+    {
+      groupby: ['state'],
+      groupbyB: ['state'],
+      metricsB: ['avg__num'],
+      truncateMetric: true,
+      truncateMetricB: true,
+    },
+    { queryAData, queryBData },
+  );
+
+  expect(namesA).toEqual(['sum__num, CA', 'sum__num, NY']);
+  expect(namesB).toEqual(['avg__num, NY', 'avg__num, TX']);
+});
+
+// With time comparison the backend keeps the metric and renames the comparison
+// columns to their offsets, so a truncated query renders those names as the
+// regular Timeseries chart does.
+const timeComparisonQueryData = createTestQueryData(
+  [
+    {
+      'sum__num, boy': 1,
+      'sum__num, girl': 2,
+      '1 year ago, boy': 3,
+      '1 year ago, girl': 4,
+      ds: 599616000000,
+    },
+    {
+      'sum__num, boy': 5,
+      'sum__num, girl': 6,
+      '1 year ago, boy': 7,
+      '1 year ago, girl': 8,
+      ds: 599916000000,
+    },
+  ],
+  {
+    label_map: {
+      ds: ['ds'],
+      'sum__num, boy': ['sum__num', 'boy'],
+      'sum__num, girl': ['sum__num', 'girl'],
+      '1 year ago, boy': ['1 year ago', 'boy'],
+      '1 year ago, girl': ['1 year ago', 'girl'],
+    },
+  },
+);
+const timeComparisonFormData = {
+  time_compare: ['1 year ago'],
+  comparison_type: ComparisonType.Values,
+  truncateMetric: true,
+  truncateMetricB: false,
+};
+
+test('truncate metric renders time comparison series names as the backend returns them', () => {
+  const { namesA } = getSeriesNamesPerQuery(timeComparisonFormData, {
+    queryAData: timeComparisonQueryData,
+  });
+
+  expect(namesA).toEqual([
+    '1 year ago, boy',
+    '1 year ago, girl',
+    'sum__num, boy',
+    'sum__num, girl',
+  ]);
+});
+
+test('truncate metric appends the query identifier to time comparison series names', () => {
+  const { namesA } = getSeriesNamesPerQuery(
+    { ...timeComparisonFormData, showQueryIdentifiers: true },
+    { queryAData: timeComparisonQueryData },
+  );
+
+  expect(namesA).toEqual([
+    '1 year ago, boy (Query A)',
+    '1 year ago, girl (Query A)',
+    'sum__num, boy (Query A)',
+    'sum__num, girl (Query A)',
+  ]);
+});
+
 test('y-axis title position: Left sets nameLocation to middle', () => {
   const chartProps = createEchartsTimeseriesTestChartProps<
     EchartsMixedTimeseriesFormData,
@@ -1566,7 +1944,7 @@ test('y-axis title position: non-Left sets nameLocation to end', () => {
 
 describe('EchartsMixedTimeseries tooltip truncation', () => {
   const longSeriesName = 'prod-us-east-1-service-checkout-latency-p99';
-  const marker = '<span style="background-color:#1f77b4;"></span>';
+  const color = '#1f77b4';
 
   const buildTooltip = (tooltipTruncation?: TooltipTruncationMode) => {
     const chartProps = createEchartsTimeseriesTestChartProps<
@@ -1591,7 +1969,7 @@ describe('EchartsMixedTimeseries tooltip truncation', () => {
       seriesId: longSeriesName,
       seriesName: longSeriesName,
       value: [599616000000, 1],
-      marker,
+      color,
     });
   };
 
@@ -1611,7 +1989,7 @@ describe('EchartsMixedTimeseries tooltip truncation', () => {
     const html = buildTooltip('start');
     expect(html).not.toContain('prod-us-east');
     expect(html).toContain('latency-p99');
-    expect(html).toContain('background-color:#1f77b4');
+    expect(html.replace(/\s/g, '')).toContain('style="color:#1f77b4;');
   });
 
   test('keeps both ends when truncating the middle', () => {
@@ -1711,6 +2089,25 @@ describe('weekly x-axis tick alignment', () => {
     expect(xAxis.axisLabel.customValues).toBeUndefined();
     expect(xAxis.axisTick?.customValues).toBeUndefined();
   });
+
+  test('uncaps axisTick to match axisLabel when interval is "0", past the normal 60-mark cap', () => {
+    // axisTick normally stays capped (at most 60 marks) even when axisLabel
+    // goes uncapped, so a label surviving thinning still lands on a real
+    // tick. "All" wants every label to show, so a capped tick set would
+    // leave labels beyond the cap without a matching gridline.
+    const manyMondays = Array.from(
+      { length: 261 },
+      (_, i) => Date.UTC(2021, 0, 4) + i * WEEK_MS,
+    );
+    const { xAxis } = transformProps(
+      weeklyChartProps(manyMondays, manyMondays, {
+        xAxisLabelInterval: '0',
+      }),
+    ).echartOptions as any;
+
+    expect(xAxis.axisLabel.customValues).toEqual(manyMondays);
+    expect(xAxis.axisTick.customValues).toEqual(manyMondays);
+  });
 });
 
 function transformWithChrome(
@@ -1764,6 +2161,20 @@ test('hides the ticks on the x axis and both y axes', () => {
   expect(xAxis.axisTick.show).toBe(false);
   expect(yAxis[0].axisTick.show).toBe(false);
   expect(yAxis[1].axisTick.show).toBe(false);
+});
+
+test('hides the labels on both value axes', () => {
+  const { yAxis } = transformWithChrome({ valueAxisLabels: false });
+
+  expect(yAxis[0].axisLabel.show).toBe(false);
+  expect(yAxis[1].axisLabel.show).toBe(false);
+});
+
+test('shows the labels on both value axes when enabled', () => {
+  const { yAxis } = transformWithChrome({ valueAxisLabels: true });
+
+  expect(yAxis[0].axisLabel.show).toBe(true);
+  expect(yAxis[1].axisLabel.show).toBe(true);
 });
 
 test('should apply a dashed lineStyle to derived (time comparison) series only', () => {
@@ -1924,3 +2335,55 @@ test('should not apply a dashed lineStyle when timeShiftColor is disabled', () =
   expect(derivedSeries).toBeDefined();
   expect(derivedSeries?.lineStyle?.type).toBeUndefined();
 });
+
+test('converts xAxisLabelInterval string "0" to number 0', () => {
+  const { xAxis } = transformWithChrome({ xAxisLabelInterval: '0' });
+  expect(xAxis.axisLabel.interval).toBe(0);
+  // "All" must also disable hideOverlap so ECharts never drops a label.
+  expect(xAxis.axisLabel.hideOverlap).toBe(false);
+});
+
+test.each([SMART_DATE_ID, '%d/%m/%Y'])(
+  '#45489 Mixed Timeseries gives boundaries standalone dates (%s)',
+  xAxisTimeFormat => {
+    const min = Date.UTC(2014, 2, 5);
+    const max = Date.UTC(2026, 7, 17);
+    const query = createTestQueryData(
+      [min, max].map(ds => ({ ds, metric: 1 })),
+      {
+        colnames: ['ds', 'metric'],
+        coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+        label_map: { ds: ['ds'], metric: ['metric'] },
+      },
+    );
+    const { echartOptions } = transformProps(
+      createEchartsTimeseriesTestChartProps<
+        EchartsMixedTimeseriesFormData,
+        EchartsMixedTimeseriesProps
+      >({
+        ...MIXED_TIMESERIES_CHART_PROPS_DEFAULTS,
+        width: 1200,
+        defaultQueriesData: [query, query],
+        queriesData: [query, query],
+        formData: {
+          ...formData,
+          metrics: ['metric'],
+          metricsB: ['metric'],
+          groupby: [],
+          groupbyB: [],
+          timeGrainSqla: TimeGranularity.DAY,
+          xAxisTimeFormat,
+        },
+      }),
+    );
+    const axis = echartOptions.xAxis as {
+      axisLabel: { formatter: (value: number) => string };
+    };
+    expect(axis.axisLabel.formatter(min)).toBe(
+      xAxisTimeFormat === SMART_DATE_ID ? 'Wed 5 Mar 2014' : '05/03/2014',
+    );
+    expect(axis.axisLabel.formatter(max)).toBe(
+      xAxisTimeFormat === SMART_DATE_ID ? 'Mon 17 Aug 2026' : '17/08/2026',
+    );
+  },
+);

@@ -90,10 +90,12 @@ interface DashboardStateShape {
   hasUnsavedChanges?: boolean;
   dashboardIsSaving?: boolean;
   lastModifiedTime?: number;
+  versionHistoryRevision?: number;
   refreshFrequency?: number;
   shouldPersistRefreshFrequency?: boolean;
   isRefreshing?: boolean;
   isFiltersRefreshing?: boolean;
+  isFiltersRefreshForced?: boolean;
   lastRefreshTime?: number;
   directPathToChild?: string[];
   directPathLastUpdated?: number;
@@ -154,6 +156,7 @@ interface DashboardStateAction {
   timestamp?: number | null;
   error?: string | null;
   pauseOnInactiveTab?: boolean;
+  force?: boolean;
   payload?: {
     maxUndoHistoryExceeded?: boolean;
     hasUnsavedChanges?: boolean;
@@ -294,6 +297,7 @@ export default function dashboardStateReducer(
         updatedColorScheme: false,
         // server-side returns last_modified_time for latest change
         lastModifiedTime: action.lastModifiedTime,
+        versionHistoryRevision: (state.versionHistoryRevision ?? 0) + 1,
       };
     },
     [SET_UNSAVED_CHANGES](): DashboardStateShape {
@@ -319,6 +323,7 @@ export default function dashboardStateReducer(
       return {
         ...state,
         isFiltersRefreshing: true,
+        isFiltersRefreshForced: action.force ?? true,
       };
     },
     [ON_FILTERS_REFRESH_SUCCESS](): DashboardStateShape {

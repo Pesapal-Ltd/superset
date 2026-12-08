@@ -17,6 +17,8 @@
  * under the License.
  */
 import type { EChartsCoreOption } from 'echarts/core';
+import { supersetTheme } from '@apache-superset/core/theme';
+import { AntdThemeProvider } from '@superset-ui/core/components';
 import { render, waitFor } from '../../../../spec/helpers/testing-library';
 import Echart, {
   ECHARTS_HOST_CLASS,
@@ -73,6 +75,7 @@ jest.mock('echarts/core', () => ({
 jest.mock('echarts/charts', () => ({
   BarChart: 'BarChart',
   BoxplotChart: 'BoxplotChart',
+  CandlestickChart: 'CandlestickChart',
   CustomChart: 'CustomChart',
   FunnelChart: 'FunnelChart',
   GaugeChart: 'GaugeChart',
@@ -241,7 +244,8 @@ test('replaces stale query event handlers without clearing regular event handler
 });
 
 test.each([
-  // Report/thumbnail screenshots render in standalone "true" (charts) or 3 (reports)
+  // Report/thumbnail captures use standalone=3; "true" is the legacy capture
+  // value and stays supported for links created before numeric modes existed
   ['true', true],
   ['3', true],
   // Live embeds use 1/2 and must keep animation
@@ -303,4 +307,83 @@ test('marks the host painted only on the ECharts `finished` event', async () => 
   // Simulate ECharts completing its draw -> the host is flagged painted.
   trigger('finished');
   expect(host).toHaveClass(ECHARTS_RENDER_FINISHED_CLASS);
+});
+
+test('draws axis and split lines with 3:1 non-text contrast', async () => {
+  render(
+    renderEchart({
+      echartOptions: {
+        xAxis: { type: 'category' },
+        yAxis: { type: 'value' },
+        series: [],
+      } as EChartsCoreOption,
+    }),
+    { initialState, useRedux: true },
+  );
+
+  await waitFor(() => expect(mockChart.setOption).toHaveBeenCalled());
+
+  const lastOptions = mockChart.setOption.mock.calls.at(-1)?.[0];
+  ['xAxis', 'yAxis'].forEach(axis => {
+    expect(lastOptions[axis].axisLine.lineStyle.color).toBe(
+      supersetTheme.colorTextTertiary,
+    );
+    expect(lastOptions[axis].splitLine.lineStyle.color).toBe(
+      supersetTheme.colorTextTertiary,
+    );
+  });
+});
+
+test("keeps a theme's own colorSplit on axis and split lines", async () => {
+  render(
+    <AntdThemeProvider theme={{ token: { colorSplit: '#ff0000' } }}>
+      {renderEchart({
+        echartOptions: {
+          xAxis: { type: 'category' },
+          yAxis: { type: 'value' },
+          series: [],
+        } as EChartsCoreOption,
+      })}
+    </AntdThemeProvider>,
+    { initialState, useRedux: true },
+  );
+
+  await waitFor(() => expect(mockChart.setOption).toHaveBeenCalled());
+
+  const lastOptions = mockChart.setOption.mock.calls.at(-1)?.[0];
+  ['xAxis', 'yAxis'].forEach(axis => {
+    expect(lastOptions[axis].axisLine.lineStyle.color).toBe('#ff0000');
+    expect(lastOptions[axis].splitLine.lineStyle.color).toBe('#ff0000');
+  });
+});
+
+test('applies axis contrast defaults to each entry of array-shaped axes', async () => {
+  render(
+    renderEchart({
+      echartOptions: {
+        xAxis: { type: 'category' },
+        yAxis: [
+          { type: 'value' },
+          { type: 'value', axisLine: { lineStyle: { color: '#00ff00' } } },
+        ],
+        series: [],
+      } as EChartsCoreOption,
+    }),
+    { initialState, useRedux: true },
+  );
+
+  await waitFor(() => expect(mockChart.setOption).toHaveBeenCalled());
+
+  const lastOptions = mockChart.setOption.mock.calls.at(-1)?.[0];
+  const { yAxis } = lastOptions;
+  expect(yAxis).toHaveLength(2);
+  expect(yAxis[0].axisLine.lineStyle.color).toBe(
+    supersetTheme.colorTextTertiary,
+  );
+  expect(yAxis[1].axisLine.lineStyle.color).toBe('#00ff00');
+  yAxis.forEach((axis: any) => {
+    expect(axis.splitLine.lineStyle.color).toBe(
+      supersetTheme.colorTextTertiary,
+    );
+  });
 });

@@ -40,7 +40,9 @@ import {
   getClientErrorObject,
   ensureIsArray,
 } from '@superset-ui/core';
-import Chart, { Slice } from 'src/types/Chart';
+import { Chart, Slice } from 'src/types/Chart';
+import { useAppDispatch } from 'src/views/store';
+import { saveSliceSuccess } from 'src/explore/actions/saveModalActions';
 import withToasts from 'src/components/MessageToasts/withToasts';
 import { useSelector } from 'react-redux';
 import EmailVerifyConfigPanel from 'src/dashboard/components/EmailVerifyConfig';
@@ -84,6 +86,7 @@ function PropertiesModal({
   addDangerToast,
   renderExtraFields,
 }: PropertiesModalProps) {
+  const dispatch = useAppDispatch();
   const [submitting, setSubmitting] = useState(false);
   // values of form inputs
   const [name, setName] = useState(slice.slice_name || '');
@@ -275,6 +278,7 @@ function PropertiesModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      dispatch(saveSliceSuccess({ id: slice.slice_id }));
       res = await SupersetClient.get({
         endpoint: chartEndpoint,
       });
@@ -466,7 +470,9 @@ function PropertiesModal({
               <ModalFormField
                 label={t('Cache timeout')}
                 helperText={t(
-                  "Duration (in seconds) of the caching timeout for this chart. Set to -1 to bypass the cache. Note this defaults to the dataset's timeout if undefined.",
+                  'Duration (in seconds) of the caching timeout for this chart.' +
+                    ' A timeout of 0 indicates that the cache never expires, and -1 bypasses the cache.' +
+                    " Note this defaults to the dataset's timeout, then the database's timeout, then the global timeout if undefined.",
                 )}
                 error={
                   validationStatus.configuration?.hasErrors &&

@@ -34,6 +34,8 @@ export type ActivityOperation =
 
 export type ActivityActionKind = 'restore' | 'import' | 'clone' | null;
 
+export type CreationKind = 'pre_tracking' | 'created' | 'imported' | 'unknown';
+
 export interface ActivityChangedBy {
   id: number;
   first_name: string | null;
@@ -54,7 +56,7 @@ export interface ActivityRecord {
   changed_by: ActivityChangedBy | null;
   kind: string;
   operation: ActivityOperation;
-  path: Array<string | number>;
+  path: Array<string | number> | null;
   from_value: unknown;
   to_value: unknown;
   summary: string;
@@ -77,6 +79,12 @@ export interface ActivityRecord {
    * older backend responses that predate the field.
    */
   first_tracked_save?: boolean;
+  /**
+   * Set only on the synthetic starting-version record
+   * (`kind === '__creation__'`): how the entity came to exist. Machine
+   * values — the display copy lives in `CREATION_LABELS` (display.ts).
+   */
+  creation_kind?: CreationKind | null;
 }
 
 export interface ActivityResponse {
@@ -162,6 +170,12 @@ export interface SaveGroup {
   changedBy: ActivityChangedBy | null;
   actionKind: ActivityActionKind;
   records: ActivityRecord[];
+  /**
+   * Set when this group is the synthetic starting-version row (the
+   * oldest entry): drives the Original version / Created / Imported
+   * headline via `CREATION_LABELS`.
+   */
+  creationKind?: CreationKind | null;
   /**
    * The entity's first tracked save (params-normalization flood) — render
    * compact/collapsed. Set when any of the save's records carries
@@ -259,6 +273,7 @@ export interface ChartNormalizationTrackingState {
 
 export interface VersionHistoryState {
   isPanelOpen: boolean;
+  focusCloseOnOpen?: boolean;
   entityType: VersionedEntityType | null;
   include: ActivityInclude;
   preview: VersionPreviewState | null;

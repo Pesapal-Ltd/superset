@@ -25,6 +25,7 @@ import {
   QueryMode,
   ChartDataResponseResult,
   QueryFormData,
+  QueryObject,
   SetDataMaskHook,
   ContextMenuFilters,
 } from '@superset-ui/core';
@@ -32,9 +33,12 @@ import type {
   BasicColorFormatterType,
   ColorFormatters,
   DataColumnMeta,
+  HeaderGroupConfig,
   ServerPaginationData,
   TableColumnConfig,
 } from '@superset-ui/chart-controls';
+
+export type { HeaderGroupConfig };
 
 // Re-export shared types used by internal plugin files that import from './types'
 // Types used locally in this file - re-export from local binding
@@ -74,6 +78,7 @@ export type TableChartFormData = QueryFormData & {
   settlement_enabled?: boolean;
   device_fingerprint_block_enabled?: boolean;
   dashboardId?: number;
+  header_groups?: HeaderGroupConfig[];
 };
 
 export interface TableChartProps extends ChartProps {
@@ -113,7 +118,12 @@ export interface ServerPaginationData {
 }
 
 export interface TableChartTransformedProps<D extends DataRecord = DataRecord> {
+  paginationQuery?: {
+    datasource: TableChartFormData['datasource'];
+    query: QueryObject;
+  };
   timeGrain?: TimeGranularity;
+  timeGrainColumns?: string[];
   height: number;
   width: number;
   rowCount?: number;
@@ -147,6 +157,7 @@ export interface TableChartTransformedProps<D extends DataRecord = DataRecord> {
     filters?: ContextMenuFilters,
   ) => void;
   isUsingTimeComparison?: boolean;
+  headerGroups?: HeaderGroupConfig[];
   basicColorFormatters?: { [Key: string]: BasicColorFormatterType }[];
   basicColorColumnFormatters?: { [Key: string]: BasicColorFormatterType }[];
   startDateOffset?: string;

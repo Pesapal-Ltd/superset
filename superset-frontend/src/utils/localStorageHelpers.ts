@@ -58,9 +58,16 @@ export enum LocalStorageKeys {
   DashboardEditorShowOnlyMyCharts = 'dashboard__editor_show_only_my_charts',
   CommonResizableSidebarWidths = 'common__resizable_sidebar_widths',
   ChatState = 'chat__state',
+  LastArchivedType = 'archive__last_type',
 }
 
 export type LocalStorageValues = {
+  archive__last_type:
+    | 'chart'
+    | 'dashboard'
+    | 'dataset'
+    | 'semantic_view'
+    | null;
   db: object | null;
   chart_split_sizes: [number, number];
   controls_width: number;
