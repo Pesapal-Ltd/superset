@@ -144,6 +144,7 @@ _EMAIL_GENERIC_ATTRIBUTES: set[str] = {
 
 # Note: "rel" must not appear in attributes["a"] when link_rel is set in nh3.
 _EMAIL_TAG_ATTRIBUTES: dict[str, set[str]] = {
+    "*": _EMAIL_GENERIC_ATTRIBUTES,
     "a": {"href", "target", "name"},
     "img": {"src", "alt", "border", "hspace", "vspace"},
     "table": {"border", "cellpadding", "cellspacing", "role", "summary"},
@@ -298,7 +299,6 @@ def sanitize_email_html(
         body_source,
         tags=_EMAIL_ALLOWED_TAGS,
         clean_content_tags=_EMAIL_CLEAN_CONTENT_TAGS,
-        generic_attributes=_EMAIL_GENERIC_ATTRIBUTES,
         attributes=_EMAIL_TAG_ATTRIBUTES,
         url_schemes=_EMAIL_URL_SCHEMES,
         link_rel="noopener noreferrer",
