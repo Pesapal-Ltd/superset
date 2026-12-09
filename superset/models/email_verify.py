@@ -24,6 +24,7 @@ from flask_appbuilder import Model
 from sqlalchemy import (
     Boolean,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Integer,
@@ -38,7 +39,7 @@ from superset.utils.core import MediumText
 from sqlalchemy import JSON
 
 
-TEMPLATE_TYPES = ("transaction_verification", "merchant_verification")
+TEMPLATE_TYPES = ("transaction_verification", "merchant_verification", "chargeback")
 EMAIL_VERIFY_STATUSES = ("sent", "failed")
 
 
@@ -137,6 +138,8 @@ class EmailVerificationTemplate(Model):
     # JSON list of variable names auto-detected from the template body
     # e.g. ["merchant_name", "transaction_id"]
     variables = Column(JSON, nullable=False, default=list)
+    chargeback_reason = Column(String(255), nullable=True, index=True)
+    sector = Column(String(100), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_by_fk = Column(Integer, ForeignKey("ab_user.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -196,6 +199,8 @@ class EmailVerificationLog(Model):
     # EMAIL_VERIFY_NOTIFY_MODE = "zoho_ticket".  NULL when mode is "cc" or
     # when ticket creation failed (failure is non-fatal and only logged).
     zoho_ticket_id = Column(String(255), nullable=True)
+    chargeback_reason = Column(String(255), nullable=True, index=True)
+    response_deadline = Column(Date, nullable=True, index=True)
 
     template = relationship("EmailVerificationTemplate", back_populates="logs")
     sent_by = relationship(

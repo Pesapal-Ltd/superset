@@ -206,8 +206,9 @@ export type DashboardInfo = {
       enabled: boolean;
       allowed_types?: string[];
       allowed_roles?: string[];
-      recipient_column?: string;
-      merchant_id_column?: string;
+      recipient_column?: string | string[];
+      merchant_id_column?: string | string[];
+      sector_column?: string | string[];
     };
     settlement_config?: {
       enabled: boolean;
@@ -453,6 +454,7 @@ export enum MenuKeys {
   ManageEmbedded = 'manage_embedded',
   ManageEmailReports = 'manage_email_reports',
   SendVerificationEmail = 'send_verification_email',
+  SendChargebackEmail = 'send_chargeback_email',
   HoldFunds = 'hold_funds',
   ReleaseFunds = 'release_funds',
   BlockDeviceFingerprint = 'block_device_fingerprint',

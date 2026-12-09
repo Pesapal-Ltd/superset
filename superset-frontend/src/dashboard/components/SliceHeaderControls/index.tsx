@@ -71,6 +71,10 @@ import DrillDetailModal from 'src/components/Chart/DrillDetail/DrillDetailModal'
 import { openInNewTab } from 'src/utils/navigationUtils';
 import { usePermissions } from 'src/hooks/usePermissions';
 import SendVerifyModal from 'src/components/EmailVerify/SendVerifyModal';
+import type {
+  EmailSendMode,
+  EmailVerifyConfig,
+} from 'src/components/EmailVerify/constants';
 import SettlementModal from 'src/components/Settlement/SettlementModal';
 import DeviceFingerprintBlockModal from 'src/components/DeviceFingerprint/DeviceFingerprintBlockModal';
 import { useDatasetDrillInfo } from 'src/hooks/apiResources/datasets';
@@ -203,6 +207,8 @@ const SliceHeaderControls = (
   // setting openKeys undefined falls back to uncontrolled behaviour
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [sendVerifyModalOpen, setSendVerifyModalOpen] = useState(false);
+  const [sendVerifyModalMode, setSendVerifyModalMode] =
+    useState<EmailSendMode>('verification');
   const [settlementModalOpen, setSettlementModalOpen] = useState(false);
   const [deviceFingerprintModalOpen, setDeviceFingerprintModalOpen] = useState(false);
   const [pendingSettlementAction, setPendingSettlementAction] = useState<'hold'>('hold');
@@ -222,6 +228,20 @@ const SliceHeaderControls = (
   // email_verify_enabled and settlement_enabled are injected into formData by Chart.jsx
   // from the chart-level params (email_verify_config / settlement_config).
   const emailVerifyEnabled = props.formData?.email_verify_enabled === true;
+  const emailVerifyConfig = props.formData?.email_verify_config as
+    | EmailVerifyConfig
+    | undefined;
+  const allowedEmailTypes = emailVerifyConfig?.allowed_types || [];
+  const canSendVerificationEmail =
+    emailVerifyEnabled &&
+    (allowedEmailTypes.length === 0 ||
+      allowedEmailTypes.some(
+        type =>
+          type === 'transaction_verification' ||
+          type === 'merchant_verification',
+      ));
+  const canSendChargebackEmail =
+    emailVerifyEnabled && allowedEmailTypes.includes('chargeback');
 
   const settlementEnabled = props.formData?.settlement_enabled === true;
   const settlementConfig = props.formData?.settlement_config;
@@ -486,6 +506,12 @@ const SliceHeaderControls = (
         break;
       }
       case MenuKeys.SendVerificationEmail: {
+        setSendVerifyModalMode('verification');
+        setSendVerifyModalOpen(true);
+        break;
+      }
+      case MenuKeys.SendChargebackEmail: {
+        setSendVerifyModalMode('chargeback');
         setSendVerifyModalOpen(true);
         break;
       }
@@ -761,21 +787,39 @@ const SliceHeaderControls = (
     newMenuItems.push({ type: 'divider' });
   }
 
-  if (emailVerifyEnabled && hasRowsSelected) {
-    newMenuItems.push({
-      key: MenuKeys.SendVerificationEmail,
-      label: (
-        <span data-test="send-verification-email-menu-item">
-          <Icons.MailOutlined
-            css={css`
-              margin-right: 8px;
-              color: #1890ff;
-            `}
-          />
-          {t('Send verification email')}
-        </span>
-      ),
-    });
+  if ((canSendVerificationEmail || canSendChargebackEmail) && hasRowsSelected) {
+    if (canSendVerificationEmail) {
+      newMenuItems.push({
+        key: MenuKeys.SendVerificationEmail,
+        label: (
+          <span data-test="send-verification-email-menu-item">
+            <Icons.MailOutlined
+              css={css`
+                margin-right: 8px;
+                color: ${theme.colorPrimary};
+              `}
+            />
+            {t('Send verification email')}
+          </span>
+        ),
+      });
+    }
+    if (canSendChargebackEmail) {
+      newMenuItems.push({
+        key: MenuKeys.SendChargebackEmail,
+        label: (
+          <span data-test="send-chargeback-email-menu-item">
+            <Icons.ExclamationCircleOutlined
+              css={css`
+                margin-right: 8px;
+                color: ${theme.colorError};
+              `}
+            />
+            {t('Send chargeback email')}
+          </span>
+        ),
+      });
+    }
     newMenuItems.push({ type: 'divider' });
   }
 
@@ -1021,6 +1065,7 @@ const SliceHeaderControls = (
       {emailVerifyEnabled && (
         <SendVerifyModal
           visible={sendVerifyModalOpen}
+          mode={sendVerifyModalMode}
           dashboardId={dashboardId}
           chartId={slice.slice_id}
           selectedRows={selectedRows}

@@ -43,25 +43,12 @@ import {
 import { MailOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { SupersetClient } from '@superset-ui/core';
 import { t } from '@apache-superset/core/translation';
+import type { EmailVerifyConfig } from 'src/components/EmailVerify/constants';
 
 const { Option } = Select;
 const { Text, Paragraph } = Typography;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Types
-// ─────────────────────────────────────────────────────────────────────────────
-
-export interface EmailVerifyConfig {
-  enabled: boolean;
-  /** Template types the "Send email" button should expose */
-  allowed_types: string[];
-  /** FAB role names that are permitted to send from this dashboard */
-  allowed_roles: string[];
-  /** Optional: dataset column that contains the recipient email address */
-  recipient_column?: string;
-  /** Optional: dataset column that contains the merchant ID */
-  merchant_id_column?: string;
-}
+export type { EmailVerifyConfig };
 
 interface EmailVerifyConfigPanelProps {
   /** Superset chart ID being edited */
@@ -109,7 +96,8 @@ export default function EmailVerifyConfigPanel({
           endpoint: `/api/v1/email-verify/config?chart_id=${chartId}`,
         });
         const existing: EmailVerifyConfig =
-          (configResp.json as any)?.result || DEFAULT_CONFIG;
+          (configResp.json as { result?: EmailVerifyConfig })?.result ||
+          DEFAULT_CONFIG;
 
         form.setFieldsValue({
           enabled: existing.enabled,
@@ -117,6 +105,7 @@ export default function EmailVerifyConfigPanel({
           allowed_roles: existing.allowed_roles || [],
           recipient_column: existing.recipient_column || '',
           merchant_id_column: existing.merchant_id_column || '',
+          sector_column: existing.sector_column || '',
         });
         setEnabled(existing.enabled);
 
@@ -124,10 +113,10 @@ export default function EmailVerifyConfigPanel({
         const rolesResp = await SupersetClient.get({
           endpoint: '/api/v1/security/roles/?q=(page_size:100)',
         });
-        const rolesData: any = rolesResp.json;
-        const roleNames: string[] = (rolesData?.result || []).map(
-          (r: any) => r.name,
-        );
+        const rolesData = rolesResp.json as {
+          result?: Array<{ name: string }>;
+        };
+        const roleNames: string[] = (rolesData?.result || []).map(r => r.name);
         setRoles(roleNames);
       } catch {
         message.error(t('Could not load email verification configuration.'));
@@ -151,6 +140,7 @@ export default function EmailVerifyConfigPanel({
         allowed_roles: values.allowed_roles || [],
         recipient_column: values.recipient_column || undefined,
         merchant_id_column: values.merchant_id_column || undefined,
+        sector_column: values.sector_column || undefined,
       };
 
       await SupersetClient.request({
@@ -174,11 +164,11 @@ export default function EmailVerifyConfigPanel({
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
         <MailOutlined style={{ fontSize: 18, color: '#1890ff' }} />
         <div>
-          <Text strong>{t('Email Verification')}</Text>
+          <Text strong>{t('Email Verification & Chargebacks')}</Text>
           <br />
           <Text type="secondary" style={{ fontSize: 12 }}>
             {t(
-              'Allow authorized users to send templated verification emails to merchants directly from this chart.',
+              'Allow authorized users to send templated verification and chargeback emails to merchants directly from this chart.',
             )}
           </Text>
         </div>
@@ -224,19 +214,22 @@ export default function EmailVerifyConfigPanel({
               name="allowed_types"
               label={t('Template Types')}
               tooltip={t(
-                'Only templates of these types will be available in the send modal. Leave empty to allow all active types.',
+                'Leave empty to allow verification templates only. Explicitly select Chargeback to enable sending chargeback emails from this chart.',
               )}
             >
               <Select
                 mode="multiple"
                 allowClear
-                placeholder={t('All template types')}
+                placeholder={t('Verification types (select Chargeback to opt in)')}
                 id="email-verify-config-types"
               >
                 <Option value="transaction_verification">
                   {t('Transaction Verification')}
                 </Option>
-                <Option value="merchant_verification">{t('Merchant Verification')}</Option>
+                <Option value="merchant_verification">
+                  {t('Merchant Verification')}
+                </Option>
+                <Option value="chargeback">{t('Chargeback')}</Option>
               </Select>
             </Form.Item>
 
@@ -306,6 +299,28 @@ export default function EmailVerifyConfigPanel({
                 showSearch
                 placeholder={t('e.g. merchant_id')}
                 id="email-verify-config-merchant-id-col"
+                mode="tags"
+              >
+                {columnOptions.map(col => (
+                  <Option key={col} value={col}>
+                    {col}
+                  </Option>
+                ))}
+              </Select>
+            </Form.Item>
+
+            <Form.Item
+              name="sector_column"
+              label={t('Sector Column (optional)')}
+              tooltip={t(
+                'Dataset column used to pre-select the chargeback sector variant when multiple templates share a reason.',
+              )}
+            >
+              <Select
+                allowClear
+                showSearch
+                placeholder={t('e.g. sector or merchant_category')}
+                id="email-verify-config-sector-col"
                 mode="tags"
               >
                 {columnOptions.map(col => (

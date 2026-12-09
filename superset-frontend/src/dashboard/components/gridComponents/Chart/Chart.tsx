@@ -589,7 +589,16 @@ const Chart = (props: ChartProps) => {
   // so they are available to both the table plugin (for the checkbox column)
   // and SliceHeaderControls (for the menu items).
   const chartEmailVerifyConfig = (chart?.form_data as JsonObject | undefined)
-    ?.email_verify_config as { enabled?: boolean } | undefined;
+    ?.email_verify_config as
+    | {
+        enabled?: boolean;
+        allowed_types?: string[];
+        allowed_roles?: string[];
+        recipient_column?: string | string[];
+        merchant_id_column?: string | string[];
+        sector_column?: string | string[];
+      }
+    | undefined;
   const chartSettlementConfig = (chart?.form_data as JsonObject | undefined)
     ?.settlement_config as { enabled?: boolean } | undefined;
   const chartDeviceFingerprintConfig = (
@@ -613,6 +622,7 @@ const Chart = (props: ChartProps) => {
   (formData as JsonObject).email_verify_enabled =
     globalEmailVerifyEnabled === true &&
     chartEmailVerifyConfig?.enabled === true;
+  (formData as JsonObject).email_verify_config = chartEmailVerifyConfig;
   (formData as JsonObject).settlement_enabled =
     globalSettlementEnabled === true && chartSettlementConfig?.enabled === true;
   (formData as JsonObject).device_fingerprint_block_enabled =

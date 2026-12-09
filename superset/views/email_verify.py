@@ -16,7 +16,7 @@
 # under the License.
 
 """
-REST API for Merchant Email Verification.
+REST API for Merchant Email Verification and Chargeback Notifications.
 
 All endpoints use FAB's BaseSupersetApi pattern (same as the rest of Superset)
 so that CSRF protection, auth, and Swagger UI come for free.
@@ -29,13 +29,13 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from flask import current_app, g, request
 from flask_appbuilder.api import expose, protect, safe
 
-from superset.extensions import cache_manager, db, security_manager
+from superset.extensions import cache_manager, db
 from superset.models.dashboard import Dashboard
 from superset.models.email_verify import (
     EMAIL_VERIFY_STATUSES,
@@ -47,7 +47,14 @@ from superset.models.slice import Slice
 from superset.superset_typing import FlaskResponse
 from superset.utils import json
 from superset.utils.core import get_user_id
-from superset.utils.email_verify_mailer import render_template, send_verification_email
+from superset.utils.email_verify_mailer import (
+    render_html_template,
+    render_text_template,
+    sanitize_email_html,
+    sanitize_email_subject,
+    send_verification_email,
+    validate_template_syntax,
+)
 from superset.views.base import BaseSupersetView
 from superset.views.base_api import BaseSupersetApi
 
@@ -55,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 # Regex that matches Jinja2-style {{ variable_name }} placeholders
 _VAR_REGEX = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+_EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DEADLINE_VAR_NAMES = frozenset({"deadline", "responsedeadline", "duedate"})
+
 
 # Helpers
 
@@ -64,7 +74,54 @@ def _extract_variables(text: str) -> list[str]:
     return list(dict.fromkeys(_VAR_REGEX.findall(text)))
 
 
-def _check_rate_limit(user_id: int, limit: int = 20, window_seconds: int = 3600) -> bool:
+def _extract_template_variables(
+    subject: str, html_body: str, text_body: str | None = None
+) -> list[str]:
+    """Extract de-duplicated variables across subject, HTML body, and text body."""
+    combined = (
+        _extract_variables(html_body)
+        + _extract_variables(subject)
+        + (_extract_variables(text_body) if text_body else [])
+    )
+    return list(dict.fromkeys(combined))
+
+
+def _is_deadline_var(name: str) -> bool:
+    """Return True if *name* represents a chargeback/verification deadline variable."""
+    return name.lower() in _DEADLINE_VAR_NAMES
+
+
+def _validate_email_addresses(
+    raw: str, field_name: str
+) -> tuple[list[str], str | None]:
+    """Validate comma/semicolon-separated email addresses and block header injection."""
+    if not raw:
+        return [], None
+    if "\r" in raw or "\n" in raw:
+        return [], f"Invalid characters in {field_name}."
+    addresses = [addr.strip() for addr in re.split(r"[,;]", raw) if addr.strip()]
+    for addr in addresses:
+        if not _EMAIL_REGEX.match(addr):
+            return [], f"Invalid email address in {field_name}: {addr}"
+    return addresses, None
+
+
+def _parse_response_deadline(raw: Any) -> tuple[date | None, str | None]:
+    """Parse and validate an optional ISO YYYY-MM-DD deadline date."""
+    if raw is None or str(raw).strip() == "":
+        return None, None
+    try:
+        parsed = datetime.strptime(str(raw).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None, "Invalid response_deadline format. Use YYYY-MM-DD."
+    if parsed < date.today():
+        return None, "response_deadline cannot be in the past."
+    return parsed, None
+
+
+def _check_rate_limit(
+    user_id: int, limit: int = 20, window_seconds: int = 3600
+) -> bool:
     """
     Simple sliding-window rate limiter backed by Superset's cache manager.
 
@@ -75,12 +132,11 @@ def _check_rate_limit(user_id: int, limit: int = 20, window_seconds: int = 3600)
     now = time.time()
     window_start = now - window_seconds
 
-    # Retrieve and clean up the per-user timestamps list
     timestamps: list[float] = cache_manager.cache.get(key) or []
     timestamps = [t for t in timestamps if t > window_start]
 
     if len(timestamps) >= limit:
-        return False  # rate limit exceeded
+        return False
 
     timestamps.append(now)
     cache_manager.cache.set(key, timestamps, timeout=window_seconds)
@@ -105,7 +161,6 @@ def _get_email_verify_config(
     Chart-level config takes priority because configuration was migrated from
     dashboard-level to chart-level via the Chart Properties Modal.
     """
-    # Chart-level takes priority
     if chart_id is not None:
         chart = db.session.query(Slice).filter_by(id=chart_id).one_or_none()
         if chart is not None:
@@ -117,7 +172,6 @@ def _get_email_verify_config(
             if cfg is not None:
                 return cfg
 
-    # Fall back to dashboard-level (legacy)
     if dashboard_id is not None:
         dash = db.session.query(Dashboard).filter_by(id=dashboard_id).one_or_none()
         if dash is None:
@@ -131,11 +185,179 @@ def _get_email_verify_config(
     return None
 
 
+def _load_pesapal_logo() -> dict[str, bytes]:
+    """Load the Pesapal logo asset for inline CID email embedding."""
+    images: dict[str, bytes] = {}
+    try:
+        base_dir = current_app.config["BASE_DIR"]
+        logo_paths = [
+            os.path.join(
+                base_dir,
+                "static",
+                "assets",
+                "images",
+                "base_pesapal_logo.png",
+            ),
+            os.path.join(
+                base_dir,
+                "..",
+                "superset-frontend",
+                "src",
+                "assets",
+                "images",
+                "base_pesapal_logo.png",
+            ),
+        ]
+        for path in logo_paths:
+            if os.path.exists(path):
+                logger.info("Loading Pesapal logo for email CID from: %s", path)
+                with open(path, "rb") as logo_file:
+                    images["pesapal_logo"] = logo_file.read()
+                break
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("Failed to load Pesapal logo for email CID: %s", exc)
+    return images
+
+
+def _resolve_delivery_config(template_type: str) -> dict[str, str | None]:
+    """Resolve sender, notify mode, and Zoho Desk routing for a template type.
+
+    Chargeback templates check optional ``CHARGEBACK_*`` settings first and fall
+    back to ``EMAIL_VERIFY_*`` / ``ZOHO_DESK_*`` when unset.
+    """
+    config = current_app.config
+    default_from = config.get("EMAIL_VERIFY_FROM_ADDRESS") or ""
+    default_notify = config.get("EMAIL_VERIFY_NOTIFY_MODE", "cc")
+    default_dept = config.get("ZOHO_DESK_DEPT_ID") or None
+    default_class = config.get("ZOHO_DESK_CLASS") or None
+    default_subcat = config.get("ZOHO_DESK_SUBCATEGORY") or None
+
+    if template_type == "chargeback":
+        return {
+            "from_address": config.get("CHARGEBACK_FROM_ADDRESS") or default_from,
+            "notify_mode": config.get("CHARGEBACK_NOTIFY_MODE") or default_notify,
+            "zoho_dept_id": config.get("CHARGEBACK_ZOHO_DESK_DEPT_ID") or default_dept,
+            "zoho_class": config.get("CHARGEBACK_ZOHO_DESK_CLASS") or default_class,
+            "zoho_subcategory": (
+                config.get("CHARGEBACK_ZOHO_DESK_SUBCATEGORY") or default_subcat
+            ),
+        }
+
+    return {
+        "from_address": default_from,
+        "notify_mode": default_notify,
+        "zoho_dept_id": default_dept,
+        "zoho_class": default_class,
+        "zoho_subcategory": default_subcat,
+    }
+
+
+def _maybe_open_zoho_ticket(
+    rendered_subject: str,
+    rendered_html: str,
+    delivery_cfg: dict[str, str | None],
+) -> str | None:
+    """Open a Zoho Desk ticket when notify_mode is ``zoho_ticket``.
+
+    Failures are logged and never propagated to the caller.
+    """
+    if delivery_cfg.get("notify_mode") != "zoho_ticket":
+        return None
+    try:
+        from superset.utils.zoho_desk import open_zoho_ticket  # pylint: disable=import-outside-toplevel
+
+        ticket_result = open_zoho_ticket(
+            subject=rendered_subject,
+            description=rendered_html,
+            department_id=delivery_cfg.get("zoho_dept_id"),
+            classification=delivery_cfg.get("zoho_class"),
+            sub_category=delivery_cfg.get("zoho_subcategory"),
+        )
+        if ticket_result.get("Code") == 200:
+            zoho_ticket_id = (
+                str(ticket_result.get("data", {}).get("ticketNumber", "id")) or None
+            )
+            logger.info("ZohoTicket Opened ticket. Ticket number- %s", zoho_ticket_id)
+            return zoho_ticket_id
+        logger.warning("ZohoTicket Non-200 response: %s", ticket_result)
+    except Exception as zoho_exc:  # pylint: disable=broad-except
+        logger.warning("[ZohoTicket] Failed to open ticket: %s", zoho_exc)
+    return None
+
+
+def _render_template_bundle(
+    tpl: EmailVerificationTemplate,
+    variables: dict[str, Any],
+    *,
+    subject_prefix: str = "",
+) -> tuple[str, str, str | None]:
+    """Render and sanitize subject, HTML body, and optional text body."""
+    rendered_subject = sanitize_email_subject(
+        render_text_template(tpl.subject, variables)
+    )
+    if subject_prefix:
+        rendered_subject = sanitize_email_subject(f"{subject_prefix}{rendered_subject}")
+    rendered_html = render_html_template(tpl.html_body, variables)
+    rendered_text = (
+        render_text_template(tpl.text_body, variables) if tpl.text_body else None
+    )
+    return rendered_subject, rendered_html, rendered_text
+
+
+def _serialize_template(tpl: EmailVerificationTemplate) -> dict[str, Any]:
+    """Serialize an EmailVerificationTemplate instance for JSON API responses."""
+    return {
+        "id": tpl.id,
+        "name": tpl.name,
+        "type": tpl.type,
+        "subject": tpl.subject,
+        "html_body": tpl.html_body,
+        "text_body": tpl.text_body,
+        "variables": tpl.variables or [],
+        "chargeback_reason": tpl.chargeback_reason,
+        "sector": tpl.sector,
+        "is_active": tpl.is_active,
+        "created_at": tpl.created_at.isoformat() if tpl.created_at else None,
+    }
+
+
+def _serialize_log(log: EmailVerificationLog) -> dict[str, Any]:
+    """Serialize an EmailVerificationLog instance for JSON API responses."""
+    return {
+        "id": log.id,
+        "template_id": log.template_id,
+        "template_name": log.template.name if log.template else None,
+        "template_type": log.template.type if log.template else None,
+        "sent_by_fk": log.sent_by_fk,
+        "sent_by_name": (
+            f"{log.sent_by.first_name} {log.sent_by.last_name}"
+            if log.sent_by
+            else None
+        ),
+        "recipient_email": log.recipient_email,
+        "merchant_id": log.merchant_id,
+        "dashboard_id": log.dashboard_id,
+        "chart_id": log.chart_id,
+        "payload_snapshot": log.payload_snapshot,
+        "status": log.status,
+        "error_message": log.error_message,
+        "sent_at": log.sent_at.isoformat() if log.sent_at else None,
+        "confirmation_code": log.confirmation_code,
+        "cc_address": log.cc_address or "",
+        "bcc_address": log.bcc_address or "",
+        "zoho_ticket_id": log.zoho_ticket_id or "",
+        "chargeback_reason": log.chargeback_reason,
+        "response_deadline": (
+            log.response_deadline.isoformat() if log.response_deadline else None
+        ),
+    }
+
+
 # Views
 
 
 class EmailVerifyView(BaseSupersetView):
-    """View – Merchant Email Verification UI."""
+    """View – Merchant Email Verification & Chargeback UI."""
 
     route_base = "/emailverify"
     allow_browser_login = True
@@ -157,7 +379,7 @@ class EmailVerifyView(BaseSupersetView):
 
 
 class EmailVerifyRestApi(BaseSupersetApi):
-    """REST API — Merchant Email Verification."""
+    """REST API — Merchant Email Verification & Chargeback Notifications."""
 
     csrf_exempt = True
     resource_name = "email-verify"
@@ -176,17 +398,17 @@ class EmailVerifyRestApi(BaseSupersetApi):
         "resend_email",
         "list_logs",
     }
-    
+
     # Templates
 
     @expose("/templates", methods=("GET",))
     @protect("can_read")
     @safe
     def list_templates(self) -> FlaskResponse:
-        """List email verification templates.
+        """List email verification and chargeback templates.
         ---
         get:
-          summary: List email verification templates
+          summary: List email templates
           parameters:
             - in: query
               name: type
@@ -196,6 +418,10 @@ class EmailVerifyRestApi(BaseSupersetApi):
               name: active_only
               schema:
                 type: boolean
+            - in: query
+              name: chargeback_reason
+              schema:
+                type: string
           responses:
             200:
               description: List of templates
@@ -204,41 +430,30 @@ class EmailVerifyRestApi(BaseSupersetApi):
             403:
               $ref: '#/components/responses/403'
         """
-
         type_filter = request.args.get("type")
         active_only = request.args.get("active_only", "false").lower() == "true"
+        reason_filter = (request.args.get("chargeback_reason") or "").strip()
 
         query = db.session.query(EmailVerificationTemplate)
         if type_filter and type_filter in TEMPLATE_TYPES:
             query = query.filter_by(type=type_filter)
         if active_only:
             query = query.filter_by(is_active=True)
+        if reason_filter:
+            query = query.filter_by(chargeback_reason=reason_filter)
 
         templates = query.order_by(EmailVerificationTemplate.created_at.desc()).all()
-        result = [
-            {
-                "id": t.id,
-                "name": t.name,
-                "type": t.type,
-                "subject": t.subject,
-                "html_body": t.html_body,
-                "text_body": t.text_body,
-                "variables": t.variables or [],
-                "is_active": t.is_active,
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-            }
-            for t in templates
-        ]
+        result = [_serialize_template(t) for t in templates]
         return self.response(200, result=result, count=len(result))
 
     @expose("/templates", methods=("POST",))
     @protect("can_manage_email_templates")
     @safe
     def create_template(self) -> FlaskResponse:
-        """Create a new email verification template.
+        """Create a new email verification or chargeback template.
         ---
         post:
-          summary: Create email verification template
+          summary: Create email template
           requestBody:
             required: true
             content:
@@ -252,6 +467,8 @@ class EmailVerifyRestApi(BaseSupersetApi):
                     subject: {type: string}
                     html_body: {type: string}
                     text_body: {type: string}
+                    chargeback_reason: {type: string}
+                    sector: {type: string}
           responses:
             201:
               description: Template created
@@ -262,25 +479,38 @@ class EmailVerifyRestApi(BaseSupersetApi):
             403:
               $ref: '#/components/responses/403'
         """
-
         body = request.get_json(force=True, silent=True) or {}
         error = _validate_template_body(body)
         if error:
             return self.response(400, message=error)
 
-        # Auto-detect variables from subject + html_body
-        variables = _extract_variables(body["html_body"]) + _extract_variables(
-            body.get("subject", "")
+        sanitized_html = sanitize_email_html(
+            body["html_body"], preserve_placeholders=True
         )
-        variables = list(dict.fromkeys(variables))
+        text_body = body.get("text_body")
+        variables = _extract_template_variables(
+            body.get("subject", ""), sanitized_html, text_body
+        )
+
+        is_chargeback = body["type"] == "chargeback"
+        chargeback_reason = (
+            str(body.get("chargeback_reason") or "").strip() or None
+            if is_chargeback
+            else None
+        )
+        sector = (
+            str(body.get("sector") or "").strip() or None if is_chargeback else None
+        )
 
         tpl = EmailVerificationTemplate(
-            name=body["name"],
+            name=str(body["name"]).strip(),
             type=body["type"],
-            subject=body["subject"],
-            html_body=body["html_body"],
-            text_body=body.get("text_body"),
+            subject=sanitize_email_subject(str(body["subject"])),
+            html_body=sanitized_html,
+            text_body=text_body,
             variables=variables,
+            chargeback_reason=chargeback_reason,
+            sector=sector,
             is_active=True,
             created_by_fk=get_user_id(),
             created_at=datetime.utcnow(),
@@ -291,17 +521,23 @@ class EmailVerifyRestApi(BaseSupersetApi):
 
         return self.response(
             201,
-            result={"id": tpl.id, "name": tpl.name, "variables": tpl.variables},
+            result={
+                "id": tpl.id,
+                "name": tpl.name,
+                "variables": tpl.variables,
+                "chargeback_reason": tpl.chargeback_reason,
+                "sector": tpl.sector,
+            },
         )
 
     @expose("/templates/<int:pk>", methods=("PUT",))
     @protect("can_manage_email_templates")
     @safe
     def update_template(self, pk: int) -> FlaskResponse:
-        """Update an existing email verification template.
+        """Update an existing email verification or chargeback template.
         ---
         put:
-          summary: Update email verification template
+          summary: Update email template
           parameters:
             - in: path
               name: pk
@@ -318,8 +554,11 @@ class EmailVerifyRestApi(BaseSupersetApi):
             404:
               $ref: '#/components/responses/404'
         """
-
-        tpl = db.session.query(EmailVerificationTemplate).filter_by(id=pk).one_or_none()
+        tpl = (
+            db.session.query(EmailVerificationTemplate)
+            .filter_by(id=pk)
+            .one_or_none()
+        )
         if tpl is None:
             return self.response_404()
 
@@ -328,25 +567,47 @@ class EmailVerifyRestApi(BaseSupersetApi):
         if error:
             return self.response(400, message=error)
 
-        variables = _extract_variables(body["html_body"]) + _extract_variables(
-            body.get("subject", "")
+        sanitized_html = sanitize_email_html(
+            body["html_body"], preserve_placeholders=True
         )
-        tpl.name = body["name"]
+        text_body = body.get("text_body", tpl.text_body)
+        variables = _extract_template_variables(
+            body.get("subject", ""), sanitized_html, text_body
+        )
+
+        is_chargeback = body["type"] == "chargeback"
+        tpl.name = str(body["name"]).strip()
         tpl.type = body["type"]
-        tpl.subject = body["subject"]
-        tpl.html_body = body["html_body"]
-        tpl.text_body = body.get("text_body", tpl.text_body)
-        tpl.variables = list(dict.fromkeys(variables))
+        tpl.subject = sanitize_email_subject(str(body["subject"]))
+        tpl.html_body = sanitized_html
+        tpl.text_body = text_body
+        tpl.variables = variables
+        tpl.chargeback_reason = (
+            str(body.get("chargeback_reason") or "").strip() or None
+            if is_chargeback
+            else None
+        )
+        tpl.sector = (
+            str(body.get("sector") or "").strip() or None if is_chargeback else None
+        )
         tpl.updated_at = datetime.utcnow()
         db.session.commit()
 
-        return self.response(200, result={"id": tpl.id, "variables": tpl.variables})
+        return self.response(
+            200,
+            result={
+                "id": tpl.id,
+                "variables": tpl.variables,
+                "chargeback_reason": tpl.chargeback_reason,
+                "sector": tpl.sector,
+            },
+        )
 
     @expose("/templates/<int:pk>", methods=("PATCH",))
     @protect("can_manage_email_templates")
     @safe
     def patch_template(self, pk: int) -> FlaskResponse:
-        """Enable or disable an email verification template.
+        """Enable or disable an email template.
         ---
         patch:
           summary: Enable/disable template
@@ -366,8 +627,11 @@ class EmailVerifyRestApi(BaseSupersetApi):
             200:
               description: Template status updated
         """
-
-        tpl = db.session.query(EmailVerificationTemplate).filter_by(id=pk).one_or_none()
+        tpl = (
+            db.session.query(EmailVerificationTemplate)
+            .filter_by(id=pk)
+            .one_or_none()
+        )
         if tpl is None:
             return self.response_404()
 
@@ -405,19 +669,25 @@ class EmailVerifyRestApi(BaseSupersetApi):
             200:
               description: Rendered template preview
         """
-
-        tpl = db.session.query(EmailVerificationTemplate).filter_by(id=pk).one_or_none()
+        tpl = (
+            db.session.query(EmailVerificationTemplate)
+            .filter_by(id=pk)
+            .one_or_none()
+        )
         if tpl is None:
             return self.response_404()
 
         body = request.get_json(force=True, silent=True) or {}
-        variables: dict[str, str] = body.get("variables", {})
+        raw_vars = body.get("variables") or {}
+        if not isinstance(raw_vars, dict):
+            return self.response(400, message="variables must be an object.")
+        variables: dict[str, str] = {
+            str(k): "" if v is None else str(v) for k, v in raw_vars.items()
+        }
 
         try:
-            rendered_subject = render_template(tpl.subject, variables)
-            rendered_html = render_template(tpl.html_body, variables)
-            rendered_text = (
-                render_template(tpl.text_body, variables) if tpl.text_body else None
+            rendered_subject, rendered_html, rendered_text = _render_template_bundle(
+                tpl, variables
             )
         except ValueError as exc:
             return self.response(400, message=str(exc))
@@ -456,19 +726,19 @@ class EmailVerifyRestApi(BaseSupersetApi):
         chart_id = request.args.get("chart_id", type=int)
 
         if not dashboard_id and not chart_id:
-            return self.response(400,
-                message="Either dashboard_id or chart_id query param is required."
+            return self.response(
+                400,
+                message="Either dashboard_id or chart_id query param is required.",
             )
 
-        config = _get_email_verify_config(dashboard_id=dashboard_id, chart_id=chart_id)
+        config = _get_email_verify_config(
+            dashboard_id=dashboard_id, chart_id=chart_id
+        )
         if config is None:
-            # Return empty config — feature not yet configured on this resource
             return self.response(
-                200, result={"enabled": False, "allowed_types": [], "allowed_roles": []}
+                200,
+                result={"enabled": False, "allowed_types": [], "allowed_roles": []},
             )
-        # Expose from_address and notify_mode so the frontend can adapt its UI.
-        # from_address is still returned for display purposes; CC injection is
-        # now handled server-side, not by the frontend.
         result = dict(config)
         result.setdefault(
             "from_address",
@@ -495,7 +765,6 @@ class EmailVerifyRestApi(BaseSupersetApi):
             200:
               description: Config saved
         """
-
         dash = db.session.query(Dashboard).filter_by(id=pk).one_or_none()
         if dash is None:
             return self.response_404()
@@ -528,7 +797,6 @@ class EmailVerifyRestApi(BaseSupersetApi):
             200:
               description: Config saved
         """
-
         chart = db.session.query(Slice).filter_by(id=pk).one_or_none()
         if chart is None:
             return self.response_404()
@@ -547,15 +815,14 @@ class EmailVerifyRestApi(BaseSupersetApi):
 
     # Send email
 
-
     @expose("/send", methods=("POST",))
     @protect("can_send_verification_email")
     @safe
     def send_email(self) -> FlaskResponse:
-        """Send a verification email to a merchant.
+        """Send a verification or chargeback email to a merchant.
         ---
         post:
-          summary: Send merchant verification email
+          summary: Send merchant verification or chargeback email
           requestBody:
             required: true
             content:
@@ -569,6 +836,8 @@ class EmailVerifyRestApi(BaseSupersetApi):
                     merchant_id: {type: string}
                     dashboard_id: {type: integer}
                     chart_id: {type: integer}
+                    chargeback_reason: {type: string}
+                    response_deadline: {type: string, format: date}
                     variables:
                       type: object
                       additionalProperties: {type: string}
@@ -581,14 +850,15 @@ class EmailVerifyRestApi(BaseSupersetApi):
               $ref: '#/components/responses/401'
             403:
               $ref: '#/components/responses/403'
+            409:
+              description: Duplicate send blocked
             429:
               description: Rate limit exceeded
         """
-        #  FAB permission check
-
-        # Check global kill switch
         if not current_app.config.get("EMAIL_VERIFY_ENABLED", True):
-            return self.response(403, message="Email verification feature is disabled.")
+            return self.response(
+                403, message="Email verification feature is disabled."
+            )
 
         body = request.get_json(force=True, silent=True) or {}
 
@@ -602,63 +872,116 @@ class EmailVerifyRestApi(BaseSupersetApi):
         dashboard_id: int | None = int(dashboard_id_raw) if dashboard_id_raw else None
         chart_id_raw: Any = body.get("chart_id")
         chart_id: int | None = int(chart_id_raw) if chart_id_raw else None
-        variables: dict[str, str] = dict(body.get("variables") or {})
+
+        raw_vars = body.get("variables") or {}
+        if not isinstance(raw_vars, dict):
+            return self.response(400, message="variables must be an object.")
+        variables: dict[str, str] = {
+            str(k): "" if v is None else str(v) for k, v in raw_vars.items()
+        }
 
         cc_address: str = str(body.get("cc") or "").strip()
         bcc_address: str = str(body.get("bcc") or "").strip()
 
-        # Server-side CC injection — when notify_mode is "cc" we append
-        # EMAIL_VERIFY_FROM_ADDRESS to every outgoing email's CC list.
-        # This logic was previously on the frontend; centralising it here
-        # makes it reliable regardless of which client calls the API.
-        notify_mode: str = current_app.config.get("EMAIL_VERIFY_NOTIFY_MODE", "cc")
-        if notify_mode == "cc":
-            from_addr: str = current_app.config.get("EMAIL_VERIFY_FROM_ADDRESS") or ""
-            if from_addr and from_addr not in cc_address:
-                cc_address = ",".join(filter(None, [cc_address, from_addr]))
- 
         if not template_id:
             return self.response(400, message="template_id is required.")
         if not recipient_email:
             return self.response(400, message="recipient_email is required.")
 
-        # Basic email format check — allow multiple comma/semicolon-separated emails
-        recipients = [r.strip() for r in re.split(r"[,;]", recipient_email) if r.strip()]
-        for r in recipients:
-            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", r):
-                return self.response(400, message=f"Invalid email address: {r}")
+        _, recipient_err = _validate_email_addresses(recipient_email, "recipient_email")
+        if recipient_err:
+            return self.response(400, message=recipient_err)
+        _, cc_err = _validate_email_addresses(cc_address, "cc")
+        if cc_err:
+            return self.response(400, message=cc_err)
+        _, bcc_err = _validate_email_addresses(bcc_address, "bcc")
+        if bcc_err:
+            return self.response(400, message=bcc_err)
 
-        # Load dashboard/chart config and perform role + type auth checks
+        # Load dashboard/chart config and verify feature + role permissions before
+        # looking up the template to prevent unauthorized template enumeration.
+        ev_config: dict[str, Any] | None = None
         if dashboard_id or chart_id:
             ev_config = _get_email_verify_config(
                 dashboard_id=dashboard_id, chart_id=chart_id
             )
             if not ev_config or not ev_config.get("enabled"):
-                return self.response(403,
-                    message="Email verification is not enabled on this dashboard/chart."
+                return self.response(
+                    403,
+                    message="Email verification is not enabled on this dashboard/chart.",
                 )
 
             allowed_roles: list[str] = ev_config.get("allowed_roles", [])
             if allowed_roles:
                 user_roles = _user_role_names()
                 if not set(user_roles).intersection(allowed_roles):
-                    return self.response(403,
-                        message="Your role is not permitted to send emails from this dashboard."
+                    return self.response(
+                        403,
+                        message="Your role is not permitted to send emails from this dashboard.",
+                    )
+
+        # Load active template
+        tpl = (
+            db.session.query(EmailVerificationTemplate)
+            .filter_by(id=template_id, is_active=True)
+            .one_or_none()
+        )
+        if tpl is None:
+            return self.response_404()
+
+        # Enforce explicit opt-in for chargeback templates on configured charts/dashboards
+        if ev_config is not None:
+            allowed_types: list[str] = ev_config.get("allowed_types") or []
+            if tpl.type == "chargeback":
+                if "chargeback" not in allowed_types:
+                    return self.response(
+                        403,
+                        message="Chargeback emails are not enabled on this dashboard/chart.",
+                    )
+            elif allowed_types and tpl.type not in allowed_types:
+                return self.response(
+                    400,
+                    message=f"Template type '{tpl.type}' is not allowed on this dashboard.",
+                )
+
+        # Parse and validate optional chargeback deadline
+        response_deadline, deadline_err = _parse_response_deadline(
+            body.get("response_deadline")
+        )
+        if deadline_err:
+            return self.response(400, message=deadline_err)
+
+        chargeback_reason: str | None = None
+        if tpl.type == "chargeback":
+            chargeback_reason = (
+                str(body.get("chargeback_reason") or "").strip()
+                or tpl.chargeback_reason
+                or None
+            )
+            for var_name in tpl.variables or []:
+                if _is_deadline_var(var_name) and not str(
+                    variables.get(var_name, "")
+                ).strip():
+                    return self.response(
+                        400,
+                        message=f"Chargeback deadline variable '{var_name}' is required.",
                     )
 
         # Rate limit check
         user_id = get_user_id() or 0
-        rate_limit = int(current_app.config.get("EMAIL_VERIFY_RATE_LIMIT", "20/hour").split("/")[0])
+        rate_limit = int(
+            current_app.config.get("EMAIL_VERIFY_RATE_LIMIT", "20/hour").split("/")[0]
+        )
         if not _check_rate_limit(user_id, limit=rate_limit):
             return self.response(
                 429,
-                message="Rate limit exceeded. You may send at most "
-                f"{rate_limit} verification emails per hour.",
+                message=(
+                    f"Rate limit exceeded. You may send at most "
+                    f"{rate_limit} emails per hour."
+                ),
             )
 
         # Idempotency — one successful send per (confirmation_code + template + recipient)
-        # This allows the same code to be sent via a different template or to a
-        # different recipient, but blocks exact duplicates.
         confirmation_code: str | None = (
             str(variables.get("ConfirmationCode", "")).strip() or None
         )
@@ -674,85 +997,46 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 .first()
             )
             if already_sent:
+                email_kind = (
+                    "chargeback email"
+                    if tpl.type == "chargeback"
+                    else "verification email"
+                )
                 return self.response(
                     409,
                     message=(
-                        f"A verification email has already been sent for "
+                        f"A {email_kind} has already been sent for "
                         f"ConfirmationCode '{confirmation_code}' using this template "
                         f"to '{recipient_email}'. Duplicate sends are not allowed."
                     ),
                 )
 
-        # Load template
-        tpl = (
-            db.session.query(EmailVerificationTemplate)
-            .filter_by(id=template_id, is_active=True)
-            .one_or_none()
-        )
-        if tpl is None:
-            return self.response_404()
-
-        # Validate that template type is allowed for this dashboard/chart
-        if dashboard_id or chart_id:
-            allowed_types: list[str] = ev_config.get("allowed_types", [])  # type: ignore[assignment]
-            if allowed_types and tpl.type not in allowed_types:
-                return self.response(400,
-                    message=f"Template type '{tpl.type}' is not allowed on this dashboard."
-                )
-
-        #  Validate variables — only keys declared in template.variables are accepted
+        # Validate variables — only keys declared in template.variables are accepted
         allowed_vars: set[str] = set(tpl.variables or [])
         extra_vars = set(variables.keys()) - allowed_vars
         if extra_vars:
-            return self.response(400,
-                message=f"Extra variables not declared in template: {sorted(extra_vars)}"
+            return self.response(
+                400,
+                message=f"Extra variables not declared in template: {sorted(extra_vars)}",
             )
 
-        # Render the template
+        # Render and sanitize the template
         try:
-            rendered_subject = render_template(tpl.subject, variables)
-            rendered_html = render_template(tpl.html_body, variables)
-            rendered_text = (
-                render_template(tpl.text_body, variables) if tpl.text_body else None
+            rendered_subject, rendered_html, rendered_text = _render_template_bundle(
+                tpl, variables
             )
         except ValueError as exc:
             return self.response(400, message=str(exc))
 
-        # Send email and write audit log (audit write is in try/except —
-        #    a logging failure must NOT prevent the success response)
+        delivery_cfg = _resolve_delivery_config(tpl.type)
+        notify_mode = delivery_cfg["notify_mode"] or "cc"
+        from_addr = delivery_cfg["from_address"] or ""
+        if notify_mode == "cc" and from_addr and from_addr not in cc_address:
+            cc_address = ",".join(filter(None, [cc_address, from_addr]))
+
+        images = _load_pesapal_logo()
         status = "failed"
         error_message: str | None = None
-
-        # Load Pesapal Logo for inline embedding (CID: pesapal_logo)
-        images = {}
-        try:
-            # Check multiple potential paths for the logo (docker production vs local dev)
-            logo_paths = [
-                os.path.join(
-                    current_app.config["BASE_DIR"],
-                    "static",
-                    "assets",
-                    "images",
-                    "base_pesapal_logo.png",
-                ),
-                os.path.join(
-                    current_app.config["BASE_DIR"],
-                    "..",
-                    "superset-frontend",
-                    "src",
-                    "assets",
-                    "images",
-                    "base_pesapal_logo.png",
-                ),
-            ]
-            for path in logo_paths:
-                if os.path.exists(path):
-                    logger.info("Loading Pesapal logo for email CID from: %s", path)
-                    with open(path, "rb") as f:
-                        images["pesapal_logo"] = f.read()
-                    break
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.warning("Failed to load Pesapal logo for email CID: %s", exc)
 
         try:
             send_verification_email(
@@ -763,41 +1047,18 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 images=images,
                 cc=cc_address,
                 bcc=bcc_address,
+                from_address=from_addr or None,
             )
             status = "sent"
         except Exception as exc:  # pylint: disable=broad-except
             error_message = str(exc)
-            logger.exception("Failed to send verification email to %s", recipient_email)
+            logger.exception("Failed to send email to %s", recipient_email)
 
-        # Post-send notification — open a Zoho Desk ticket when configured.
-        # Ticket creation is always non-fatal: failures are logged but never
-        # bubble up to the caller.
         zoho_ticket_id: str | None = None
-        if status == "sent" and notify_mode == "zoho_ticket":
-            try:
-                from superset.utils.zoho_desk import open_zoho_ticket  # pylint: disable=import-outside-toplevel
-
-                ticket_result = open_zoho_ticket(
-                    subject=rendered_subject,
-                    description=rendered_html,
-                )
-                if ticket_result.get("Code") == 200:
-                    zoho_ticket_id = str(
-                        ticket_result.get("data", {}).get("ticketNumber", "id")
-                    ) or None
-                    logger.info(
-                        "ZohoTicket Opened ticket. Ticket number- %s",
-                        zoho_ticket_id
-                    )
-                else:
-                    logger.warning(
-                        "ZohoTicket Non-200 response: %s", ticket_result
-                    )
-            except Exception as zoho_exc:  # pylint: disable=broad-except
-                logger.warning(
-                    "[ZohoTicket] Failed to open ticket: %s",
-                    zoho_exc,
-                )
+        if status == "sent":
+            zoho_ticket_id = _maybe_open_zoho_ticket(
+                rendered_subject, rendered_html, delivery_cfg
+            )
 
         log_id: int | None = None
         try:
@@ -816,12 +1077,13 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 cc_address=cc_address or None,
                 bcc_address=bcc_address or None,
                 zoho_ticket_id=zoho_ticket_id,
+                chargeback_reason=chargeback_reason,
+                response_deadline=response_deadline,
             )
             db.session.add(log)
             db.session.commit()
             log_id = log.id
         except Exception as log_exc:  # pylint: disable=broad-except
-            # Logging failure must NOT surface to the user
             logger.exception("Failed to write email verify audit log: %s", log_exc)
 
         if status == "sent":
@@ -844,10 +1106,10 @@ class EmailVerifyRestApi(BaseSupersetApi):
     @protect("can_manage_email_templates")
     @safe
     def list_logs(self) -> FlaskResponse:
-        """List email verification audit logs.
+        """List email verification and chargeback audit logs.
         ---
         get:
-          summary: List email verification audit logs
+          summary: List email audit logs
           parameters:
             - in: query
               name: dashboard_id
@@ -861,6 +1123,18 @@ class EmailVerifyRestApi(BaseSupersetApi):
             - in: query
               name: sent_by
               schema: {type: integer}
+            - in: query
+              name: status
+              schema: {type: string}
+            - in: query
+              name: template_type
+              schema: {type: string}
+            - in: query
+              name: chargeback_reason
+              schema: {type: string}
+            - in: query
+              name: confirmation_code
+              schema: {type: string}
             - in: query
               name: date_from
               schema: {type: string, format: date}
@@ -877,26 +1151,42 @@ class EmailVerifyRestApi(BaseSupersetApi):
             200:
               description: Paginated audit log
         """
-
         dashboard_id = request.args.get("dashboard_id", type=int)
         chart_id = request.args.get("chart_id", type=int)
         merchant_id = request.args.get("merchant_id")
         sent_by = request.args.get("sent_by", type=int)
+        status_filter = request.args.get("status")
+        template_type = request.args.get("template_type")
+        chargeback_reason = (request.args.get("chargeback_reason") or "").strip()
+        confirmation_code = (request.args.get("confirmation_code") or "").strip()
         date_from = request.args.get("date_from")
         date_to = request.args.get("date_to")
         page = request.args.get("page", 0, type=int)
-        page_size = request.args.get("page_size", 25, type=int)
-        page_size = min(page_size, 100)  # cap at 100 rows
+        page_size = min(request.args.get("page_size", 25, type=int), 100)
 
         query = db.session.query(EmailVerificationLog)
         if dashboard_id:
-            query = query.filter_by(dashboard_id=dashboard_id)
+            query = query.filter(EmailVerificationLog.dashboard_id == dashboard_id)
         if chart_id:
-            query = query.filter_by(chart_id=chart_id)
+            query = query.filter(EmailVerificationLog.chart_id == chart_id)
         if merchant_id:
-            query = query.filter_by(merchant_id=merchant_id)
+            query = query.filter(EmailVerificationLog.merchant_id == merchant_id)
         if sent_by:
-            query = query.filter_by(sent_by_fk=sent_by)
+            query = query.filter(EmailVerificationLog.sent_by_fk == sent_by)
+        if status_filter and status_filter in EMAIL_VERIFY_STATUSES:
+            query = query.filter(EmailVerificationLog.status == status_filter)
+        if template_type and template_type in TEMPLATE_TYPES:
+            query = query.join(EmailVerificationLog.template).filter(
+                EmailVerificationTemplate.type == template_type
+            )
+        if chargeback_reason:
+            query = query.filter(
+                EmailVerificationLog.chargeback_reason == chargeback_reason
+            )
+        if confirmation_code:
+            query = query.filter(
+                EmailVerificationLog.confirmation_code == confirmation_code
+            )
         if date_from:
             try:
                 query = query.filter(
@@ -904,7 +1194,9 @@ class EmailVerifyRestApi(BaseSupersetApi):
                     >= datetime.strptime(date_from, "%Y-%m-%d")
                 )
             except ValueError:
-                return self.response(400, message="Invalid date_from format. Use YYYY-MM-DD.")
+                return self.response(
+                    400, message="Invalid date_from format. Use YYYY-MM-DD."
+                )
         if date_to:
             try:
                 query = query.filter(
@@ -912,7 +1204,9 @@ class EmailVerifyRestApi(BaseSupersetApi):
                     <= datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
                 )
             except ValueError:
-                return self.response_400(message="Invalid date_to format. Use YYYY-MM-DD.")
+                return self.response(
+                    400, message="Invalid date_to format. Use YYYY-MM-DD."
+                )
 
         total = query.count()
         logs = (
@@ -922,33 +1216,7 @@ class EmailVerifyRestApi(BaseSupersetApi):
             .all()
         )
 
-        result = [
-            {
-                "id": log.id,
-                "template_id": log.template_id,
-                "template_name": log.template.name if log.template else None,
-                "template_type": log.template.type if log.template else None,
-                "sent_by_fk": log.sent_by_fk,
-                "sent_by_name": (
-                    f"{log.sent_by.first_name} {log.sent_by.last_name}"
-                    if log.sent_by
-                    else None
-                ),
-                "recipient_email": log.recipient_email,
-                "merchant_id": log.merchant_id,
-                "dashboard_id": log.dashboard_id,
-                "chart_id": log.chart_id,
-                "payload_snapshot": log.payload_snapshot,
-                "status": log.status,
-                "error_message": log.error_message,
-                "sent_at": log.sent_at.isoformat() if log.sent_at else None,
-                "confirmation_code": log.confirmation_code,
-                "cc_address": log.cc_address or "",
-                "bcc_address": log.bcc_address or "",
-                "zoho_ticket_id": log.zoho_ticket_id or "",
-            }
-            for log in logs
-        ]
+        result = [_serialize_log(log) for log in logs]
         return self.response(
             200, result=result, count=total, page=page, page_size=page_size
         )
@@ -959,10 +1227,10 @@ class EmailVerifyRestApi(BaseSupersetApi):
     @protect("can_send_verification_email")
     @safe
     def resend_email(self, log_id: int) -> FlaskResponse:
-        """Resend a verification email from a previous log entry.
+        """Resend an email from a previous audit log entry.
         ---
         post:
-          summary: Resend verification email
+          summary: Resend email from log entry
           parameters:
             - in: path
               name: log_id
@@ -974,12 +1242,13 @@ class EmailVerifyRestApi(BaseSupersetApi):
               $ref: '#/components/responses/404'
         """
         original = (
-            db.session.query(EmailVerificationLog).filter_by(id=log_id).one_or_none()
+            db.session.query(EmailVerificationLog)
+            .filter_by(id=log_id)
+            .one_or_none()
         )
         if original is None:
             return self.response_404()
 
-        # Re-load the template (must still be active)
         tpl = (
             db.session.query(EmailVerificationTemplate)
             .filter_by(id=original.template_id, is_active=True)
@@ -991,7 +1260,6 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 message="The original template is no longer active and cannot be used for resend.",
             )
 
-        # Rate limit still applies
         user_id = get_user_id() or 0
         rate_limit = int(
             current_app.config.get("EMAIL_VERIFY_RATE_LIMIT", "20/hour").split("/")[0]
@@ -999,64 +1267,29 @@ class EmailVerifyRestApi(BaseSupersetApi):
         if not _check_rate_limit(user_id, limit=rate_limit):
             return self.response(
                 429,
-                message=f"Rate limit exceeded. You may send at most {rate_limit} verification emails per hour.",
+                message=f"Rate limit exceeded. You may send at most {rate_limit} emails per hour.",
             )
 
-        variables: dict[str, str] = dict(original.payload_snapshot or {})
+        variables: dict[str, Any] = dict(original.payload_snapshot or {})
 
-        # Render — subject gets a "Polite Reminder" prefix for resends
         try:
-            rendered_subject = render_template(tpl.subject, variables)
-            reminder_subject = f"[Polite Reminder] {rendered_subject}"
-            rendered_html = render_template(tpl.html_body, variables)
-            rendered_text = (
-                render_template(tpl.text_body, variables) if tpl.text_body else None
+            reminder_subject, rendered_html, rendered_text = _render_template_bundle(
+                tpl, variables, subject_prefix="[Polite Reminder] "
             )
         except ValueError as exc:
             return self.response(400, message=str(exc))
 
-        # Load logo
-        images: dict[str, bytes] = {}
-        try:
-            # Check multiple potential paths for the logo (docker production vs local dev)
-            logo_paths = [
-                os.path.join(
-                    current_app.config["BASE_DIR"],
-                    "static",
-                    "assets",
-                    "images",
-                    "base_pesapal_logo.png",
-                ),
-                os.path.join(
-                    current_app.config["BASE_DIR"],
-                    "..",
-                    "superset-frontend",
-                    "src",
-                    "assets",
-                    "images",
-                    "base_pesapal_logo.png",
-                ),
-            ]
-            for path in logo_paths:
-                if os.path.exists(path):
-                    with open(path, "rb") as f:
-                        images["pesapal_logo"] = f.read()
-                    break
-        except Exception:  # pylint: disable=broad-except
-            pass
-
-        status = "failed"
-        error_message: str | None = None
-        # Re-use the original CC / BCC recipients
+        delivery_cfg = _resolve_delivery_config(tpl.type)
+        notify_mode = delivery_cfg["notify_mode"] or "cc"
+        from_addr = delivery_cfg["from_address"] or ""
         cc_address: str = original.cc_address or ""
         bcc_address: str = original.bcc_address or ""
+        if notify_mode == "cc" and from_addr and from_addr not in cc_address:
+            cc_address = ",".join(filter(None, [cc_address, from_addr]))
 
-        # Server-side CC injection on resend — same logic as send_email
-        notify_mode: str = current_app.config.get("EMAIL_VERIFY_NOTIFY_MODE", "cc")
-        if notify_mode == "cc":
-            from_addr: str = current_app.config.get("EMAIL_VERIFY_FROM_ADDRESS") or ""
-            if from_addr and from_addr not in cc_address:
-                cc_address = ",".join(filter(None, [cc_address, from_addr]))
+        images = _load_pesapal_logo()
+        status = "failed"
+        error_message: str | None = None
 
         try:
             send_verification_email(
@@ -1067,41 +1300,19 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 images=images,
                 cc=cc_address,
                 bcc=bcc_address,
+                from_address=from_addr or None,
             )
             status = "sent"
         except Exception as exc:  # pylint: disable=broad-except
             error_message = str(exc)
             logger.exception("Resend failed for log_id=%s: %s", log_id, exc)
 
-        # Post-send Zoho ticket (same pattern as send_email)
         zoho_ticket_id: str | None = None
-        if status == "sent" and notify_mode == "zoho_ticket":
-            try:
-                from superset.utils.zoho_desk import open_zoho_ticket  # pylint: disable=import-outside-toplevel
+        if status == "sent":
+            zoho_ticket_id = _maybe_open_zoho_ticket(
+                reminder_subject, rendered_html, delivery_cfg
+            )
 
-                ticket_result = open_zoho_ticket(
-                    subject=reminder_subject,
-                    description=rendered_html,
-                )
-                if ticket_result.get("Code") == 200:
-                    zoho_ticket_id = str(
-                        ticket_result.get("data", {}).get("ticketNumber", "id")
-                    ) or None
-                    logger.info(
-                        "ZohoTicket Resend — opened ticket %s ",
-                        zoho_ticket_id,
-                    )
-                else:
-                    logger.warning(
-                        "ZohoTicket Resend non-200 response: %s", ticket_result
-                    )
-            except Exception as zoho_exc:  # pylint: disable=broad-except
-                logger.warning(
-                    " Resend — failed to open ticket: %s",
-                    zoho_exc,
-                )
-
-        # Write a new log entry (preserves full audit trail — original is untouched)
         new_log_id: int | None = None
         try:
             new_log = EmailVerificationLog(
@@ -1119,6 +1330,8 @@ class EmailVerifyRestApi(BaseSupersetApi):
                 cc_address=cc_address or None,
                 bcc_address=bcc_address or None,
                 zoho_ticket_id=zoho_ticket_id,
+                chargeback_reason=original.chargeback_reason,
+                response_deadline=original.response_deadline,
             )
             db.session.add(new_log)
             db.session.commit()
@@ -1145,7 +1358,7 @@ class EmailVerifyRestApi(BaseSupersetApi):
 
 
 def _validate_template_body(body: dict[str, Any]) -> str | None:
-    """Return an error message string if validation fails, else None."""
+    """Return an error message string if template payload validation fails, else None."""
     for field in ("name", "type", "subject", "html_body"):
         if not body.get(field):
             return f"Field '{field}' is required."
@@ -1154,4 +1367,22 @@ def _validate_template_body(body: dict[str, Any]) -> str | None:
             f"Invalid type '{body['type']}'. "
             f"Must be one of: {', '.join(TEMPLATE_TYPES)}."
         )
+    if body["type"] == "chargeback":
+        reason = str(body.get("chargeback_reason") or "").strip()
+        if not reason:
+            return "Field 'chargeback_reason' is required for chargeback templates."
+        if len(reason) > 255:
+            return "Field 'chargeback_reason' must be 255 characters or fewer."
+        sector = str(body.get("sector") or "").strip()
+        if len(sector) > 100:
+            return "Field 'sector' must be 100 characters or fewer."
+
+    try:
+        validate_template_syntax(str(body["subject"]))
+        validate_template_syntax(str(body["html_body"]))
+        if body.get("text_body"):
+            validate_template_syntax(str(body["text_body"]))
+    except ValueError as exc:
+        return str(exc)
+
     return None

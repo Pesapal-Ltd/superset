@@ -18,7 +18,7 @@
  */
 
 /**
- * Email Verification Templates page
+ * Email Verification & Chargeback Templates page
  * Route: /emailverify/templates/list/
  *
  * Accessible to users with can_manage_email_templates permission.
@@ -28,60 +28,61 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Button,
-  Input,
-  Select,
-  Table,
-  Tag,
-  Switch,
-  Tooltip,
-  Modal,
-  Form,
-  Upload,
-  Tabs,
-  message,
-  Space,
+  AutoComplete,
   Badge,
+  Button,
+  Collapse,
+  Form,
+  Input,
+  Modal,
   Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Upload,
+  message,
 } from 'antd';
 import {
-  PlusOutlined,
   EditOutlined,
   EyeOutlined,
-  UploadOutlined,
+  PlusOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
+import { DatePicker } from '@superset-ui/core/components';
 import { SupersetClient } from '@superset-ui/core';
 import { t } from '@apache-superset/core/translation';
 import type { ColumnsType } from 'antd/es/table';
+import dayjs, { type Dayjs } from 'dayjs';
+import EmailHtmlPreview from 'src/components/EmailVerify/EmailHtmlPreview';
+import {
+  CHARGEBACK_TEMPLATE_VARIABLE_DOCS,
+  EmailTemplate,
+  SUGGESTED_CHARGEBACK_REASONS,
+  SUGGESTED_CHARGEBACK_SECTORS,
+  formatOrdinalDate,
+  getTemplateTypeColor,
+  getTemplateTypeShortLabel,
+  isChargebackReasonVariable,
+  isDeadlineVariable,
+} from 'src/components/EmailVerify/constants';
 
 const { Option } = Select;
 const { TextArea } = Input;
 const { TabPane } = Tabs;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Types
-// ─────────────────────────────────────────────────────────────────────────────
-
-interface Template {
-  id: number;
-  name: string;
-  type: string;
-  subject: string;
-  html_body: string;
-  text_body?: string;
-  variables: string[];
-  is_active: boolean;
-  created_at: string;
-}
 
 // Variable regex — mirrors backend regex `r'\{\{\s*(\w+)\s*\}\}'`
 const VAR_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
 
 function extractVariables(text: string): string[] {
   const vars: string[] = [];
-  let match;
+  let match: RegExpExecArray | null;
   const re = new RegExp(VAR_REGEX.source, 'g');
+  // eslint-disable-next-line no-cond-assign
   while ((match = re.exec(text)) !== null) {
     if (!vars.includes(match[1])) vars.push(match[1]);
   }
@@ -95,17 +96,41 @@ function extractVariables(text: string): string[] {
 interface TemplateModalProps {
   visible?: boolean;
   open?: boolean;
-  editTemplate?: Template | null;
+  editTemplate?: EmailTemplate | null;
   onClose: () => void;
   onSaved: () => void;
 }
 
-function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: TemplateModalProps) {
+function TemplateModal({
+  visible,
+  open,
+  editTemplate,
+  onClose,
+  onSaved,
+}: TemplateModalProps) {
   const isOpen = open ?? visible ?? false;
   const [form] = Form.useForm();
+  const selectedType = Form.useWatch('type', form) as string | undefined;
   const [detectedVars, setDetectedVars] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [htmlBody, setHtmlBody] = useState('');
+
+  const recomputeDetectedVars = useCallback(
+    (html: string) => {
+      const subject = (form.getFieldValue('subject') as string) || '';
+      const textBody = (form.getFieldValue('text_body') as string) || '';
+      setDetectedVars(
+        Array.from(
+          new Set([
+            ...extractVariables(html),
+            ...extractVariables(subject),
+            ...extractVariables(textBody),
+          ]),
+        ),
+      );
+    },
+    [form],
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -125,34 +150,30 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
     (value: string) => {
       setHtmlBody(value);
       form.setFieldsValue({ html_body: value });
-      // Re-validate the html_body field so the error clears immediately
       form.validateFields(['html_body']).catch(() => {});
-      const subject = form.getFieldValue('subject') || '';
-      setDetectedVars(
-        Array.from(new Set([...extractVariables(value), ...extractVariables(subject)])),
-      );
+      recomputeDetectedVars(value);
     },
-    [form],
+    [form, recomputeDetectedVars],
   );
-
-  const handleSubjectChange = useCallback(() => {
-    const body = form.getFieldValue('html_body') || '';
-    const subject = form.getFieldValue('subject') || '';
-    setDetectedVars(
-      Array.from(new Set([...extractVariables(body), ...extractVariables(subject)])),
-    );
-  }, [form]);
 
   const handleSave = async () => {
     try {
       const values = await form.validateFields();
       setSaving(true);
-      const payload = {
+      const isChargeback = values.type === 'chargeback';
+      const payload: Record<string, unknown> = {
         name: values.name,
         subject: values.subject,
         html_body: htmlBody,
+        text_body: values.text_body ?? null,
         type: values.type,
         is_active: values.is_active !== false,
+        chargeback_reason: isChargeback
+          ? (values.chargeback_reason || '').trim()
+          : undefined,
+        sector: isChargeback
+          ? (values.sector || '').trim() || undefined
+          : undefined,
       };
 
       if (editTemplate) {
@@ -170,9 +191,10 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
       }
       onSaved();
       onClose();
-    } catch (err: any) {
-      if (err?.errorFields) return; // Ant Form validation error
-      message.error(err?.message || t('Failed to save template.'));
+    } catch (err: unknown) {
+      const formErr = err as { errorFields?: unknown; message?: string };
+      if (formErr?.errorFields) return;
+      message.error(formErr?.message || t('Failed to save template.'));
     } finally {
       setSaving(false);
     }
@@ -189,7 +211,7 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
   const handleFileUpload = async (file: File) => {
     const content = await readFile(file);
     updateHtmlBody(content);
-    return false; // prevent Ant Upload from auto-uploading
+    return false;
   };
 
   return (
@@ -208,32 +230,128 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
       ]}
     >
       <Form form={form} layout="vertical">
-        <Form.Item name="name" label={t('Template Name')} rules={[{ required: true }]}>
-          <Input placeholder={t('e.g. Mobile Verification Email')} />
+        <Form.Item
+          name="name"
+          label={t('Template Name')}
+          rules={[{ required: true }]}
+        >
+          <Input placeholder={t('e.g. Services Not Rendered - Hotel')} />
         </Form.Item>
 
         <Form.Item name="type" label={t('Type')} rules={[{ required: true }]}>
-          <Select placeholder={t('Select type')}>
-            <Option value="transaction_verification">{t('Transaction Verification')}</Option>
-            <Option value="merchant_verification">{t('Merchant Verification')}</Option>
+          <Select placeholder={t('Select type')} id="template-type-select">
+            <Option value="transaction_verification">
+              {t('Transaction Verification')}
+            </Option>
+            <Option value="merchant_verification">
+              {t('Merchant Verification')}
+            </Option>
+            <Option value="chargeback">{t('Chargeback')}</Option>
           </Select>
         </Form.Item>
 
-        <Form.Item name="subject" label={t('Subject Line')} rules={[{ required: true }]}>
+        {selectedType === 'chargeback' && (
+          <>
+            <Form.Item
+              name="chargeback_reason"
+              label={t('Chargeback Reason')}
+              rules={[
+                {
+                  required: true,
+                  message: t('Chargeback reason is required.'),
+                },
+              ]}
+              help={t(
+                'Templates sharing the same reason are grouped together in the dashboard chargeback modal.',
+              )}
+            >
+              <AutoComplete
+                options={SUGGESTED_CHARGEBACK_REASONS.map(value => ({ value }))}
+                filterOption={(inputValue, option) =>
+                  Boolean(
+                    option?.value
+                      .toLowerCase()
+                      .includes(inputValue.toLowerCase()),
+                  )
+                }
+                placeholder={t('e.g. Services Not Rendered')}
+                id="template-chargeback-reason-input"
+              />
+            </Form.Item>
+
+            <Form.Item
+              name="sector"
+              label={t('Sector / Variant (optional)')}
+              help={t(
+                'Use when multiple templates share the same reason (e.g. Hotel, Tours & Travel, CNP OTA, 2nd Follow-Up).',
+              )}
+            >
+              <AutoComplete
+                allowClear
+                options={SUGGESTED_CHARGEBACK_SECTORS.map(value => ({ value }))}
+                filterOption={(inputValue, option) =>
+                  Boolean(
+                    option?.value
+                      .toLowerCase()
+                      .includes(inputValue.toLowerCase()),
+                  )
+                }
+                placeholder={t('Optional, e.g. Hotel')}
+                id="template-sector-input"
+              />
+            </Form.Item>
+
+            <Collapse
+              size="small"
+              style={{ marginBottom: 16 }}
+              items={[
+                {
+                  key: 'var-docs',
+                  label: t('Available Template Variables & Logo CID'),
+                  children: (
+                    <div>
+                      <div style={{ marginBottom: 8, fontSize: 12 }}>
+                        {t(
+                          'Use plain {{ VariableName }} placeholders. Inline logo image source: ',
+                        )}
+                        <code>cid:pesapal_logo</code>
+                      </div>
+                      <Space wrap size={[6, 6]}>
+                        {CHARGEBACK_TEMPLATE_VARIABLE_DOCS.map(item => (
+                          <Tooltip
+                            key={item.variable}
+                            title={item.description}
+                          >
+                            <Tag color="blue">{`{{ ${item.variable} }}`}</Tag>
+                          </Tooltip>
+                        ))}
+                      </Space>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </>
+        )}
+
+        <Form.Item
+          name="subject"
+          label={t('Subject Line')}
+          rules={[{ required: true }]}
+        >
           <Input
-            placeholder={t('e.g. Verify your {{merchant_name}} transaction')}
-            onChange={handleSubjectChange}
+            placeholder={t('e.g. Action Required: {{ ConfirmationCode }}')}
+            onChange={() => recomputeDetectedVars(htmlBody)}
           />
         </Form.Item>
 
-        {/* Hidden form item drives validation; the visible textarea updates it via updateHtmlBody */}
+        {/* Hidden form item drives validation; visible textarea updates it via updateHtmlBody */}
         <Form.Item
           name="html_body"
           label={t('HTML Body')}
           rules={[{ required: true, message: t("'html_body' is required") }]}
           style={{ marginBottom: 0 }}
         >
-          {/* This Input is intentionally hidden; value is kept in sync by updateHtmlBody */}
           <Input type="hidden" />
         </Form.Item>
         <div style={{ marginBottom: 24 }}>
@@ -242,20 +360,24 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
               <TextArea
                 rows={12}
                 value={htmlBody}
-                placeholder={t('Paste your HTML template here. Use {{ variable_name }} for variables.')}
+                placeholder={t(
+                  'Paste your HTML template here. Use {{ variable_name }} for variables.',
+                )}
                 onChange={e => updateHtmlBody(e.target.value)}
               />
             </TabPane>
             <TabPane tab={t('Upload File')} key="upload">
               <Upload
                 accept=".html,.htm"
-                beforeUpload={(file: any) => {
+                beforeUpload={(file: File) => {
                   handleFileUpload(file);
                   return false;
                 }}
                 showUploadList={false}
               >
-                <Button icon={<UploadOutlined />}>{t('Upload HTML file')}</Button>
+                <Button icon={<UploadOutlined />}>
+                  {t('Upload HTML file')}
+                </Button>
               </Upload>
               {htmlBody && (
                 <p style={{ marginTop: 8, color: '#52c41a' }}>
@@ -267,7 +389,11 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
         </div>
 
         <Form.Item name="text_body" label={t('Plain Text Fallback (optional)')}>
-          <TextArea rows={4} placeholder={t('Plain text version of the email')} />
+          <TextArea
+            rows={4}
+            placeholder={t('Plain text version of the email')}
+            onChange={() => recomputeDetectedVars(htmlBody)}
+          />
         </Form.Item>
 
         {detectedVars.length > 0 && (
@@ -293,24 +419,49 @@ function TemplateModal({ visible, open, editTemplate, onClose, onSaved }: Templa
 interface PreviewModalProps {
   visible?: boolean;
   open?: boolean;
-  template: Template | null;
+  template: EmailTemplate | null;
   onClose: () => void;
 }
 
 function PreviewModal({ visible, open, template, onClose }: PreviewModalProps) {
   const isOpen = open ?? visible ?? false;
   const [varValues, setVarValues] = useState<Record<string, string>>({});
-  const [renderedHtml, setRenderedHtml] = useState<string>('');
-  const [renderedSubject, setRenderedSubject] = useState<string>('');
+  const [deadlineDates, setDeadlineDates] = useState<Record<string, Dayjs | null>>(
+    {},
+  );
+  const [renderedHtml, setRenderedHtml] = useState('');
+  const [renderedSubject, setRenderedSubject] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (isOpen && template) {
-      const init: Record<string, string> = {};
+      const initVars: Record<string, string> = {};
+      const initDates: Record<string, Dayjs | null> = {};
+      const defaultDue = dayjs().add(7, 'day');
+
       (template.variables || []).forEach(v => {
-        init[v] = `[${v}]`;
+        if (isDeadlineVariable(v)) {
+          initDates[v] = defaultDue;
+          initVars[v] =
+            template.type === 'chargeback'
+              ? formatOrdinalDate(defaultDue)
+              : defaultDue.format('YYYY-MM-DD');
+        } else if (
+          isChargebackReasonVariable(v) &&
+          template.chargeback_reason
+        ) {
+          initVars[v] = template.chargeback_reason;
+        } else if (v === 'Year') {
+          initVars[v] = new Date().getFullYear().toString();
+        } else {
+          initVars[v] = `[${v}]`;
+        }
       });
-      setVarValues(init);
+
+      setVarValues(initVars);
+      setDeadlineDates(initDates);
+      setRenderedHtml('');
+      setRenderedSubject('');
     }
   }, [isOpen, template]);
 
@@ -322,11 +473,15 @@ function PreviewModal({ visible, open, template, onClose }: PreviewModalProps) {
         endpoint: `/api/v1/email-verify/templates/${template.id}/preview`,
         jsonPayload: { variables: varValues },
       });
-      const data: any = resp.json;
+      const data = resp.json as {
+        result?: { html_body?: string; subject?: string };
+      };
       setRenderedHtml(data?.result?.html_body || '');
       setRenderedSubject(data?.result?.subject || '');
     } catch {
-      message.error(t('Preview failed. Check that all required variables are filled.'));
+      message.error(
+        t('Preview failed. Check that all required variables are filled.'),
+      );
     } finally {
       setLoading(false);
     }
@@ -342,7 +497,12 @@ function PreviewModal({ visible, open, template, onClose }: PreviewModalProps) {
         <Button key="close" onClick={onClose}>
           {t('Close')}
         </Button>,
-        <Button key="preview" type="primary" loading={loading} onClick={handlePreview}>
+        <Button
+          key="preview"
+          type="primary"
+          loading={loading}
+          onClick={handlePreview}
+        >
           {t('Render Preview')}
         </Button>,
       ]}
@@ -352,29 +512,37 @@ function PreviewModal({ visible, open, template, onClose }: PreviewModalProps) {
           <p style={{ fontWeight: 600 }}>{t('Variables')}</p>
           {(template.variables || []).map(v => (
             <Form.Item key={v} label={`{{${v}}}`}>
-              <Input
-                value={varValues[v] || ''}
-                onChange={e =>
-                  setVarValues(prev => ({ ...prev, [v]: e.target.value }))
-                }
-              />
+              {isDeadlineVariable(v) ? (
+                <DatePicker
+                  style={{ width: '100%' }}
+                  value={deadlineDates[v] ?? null}
+                  onChange={date => {
+                    setDeadlineDates(prev => ({ ...prev, [v]: date }));
+                    setVarValues(prev => ({
+                      ...prev,
+                      [v]: date
+                        ? template.type === 'chargeback'
+                          ? formatOrdinalDate(date)
+                          : date.format('YYYY-MM-DD')
+                        : '',
+                    }));
+                  }}
+                />
+              ) : (
+                <Input
+                  value={varValues[v] || ''}
+                  onChange={e =>
+                    setVarValues(prev => ({ ...prev, [v]: e.target.value }))
+                  }
+                />
+              )}
             </Form.Item>
           ))}
         </Form>
       )}
 
-      {renderedSubject && (
-        <p>
-          <strong>{t('Subject:')}</strong> {renderedSubject}
-        </p>
-      )}
-
       {renderedHtml ? (
-        <div
-          style={{ border: '1px solid #e8e8e8', borderRadius: 4, padding: 8 }}
-          // eslint-disable-next-line react/no-danger
-          dangerouslySetInnerHTML={{ __html: renderedHtml }}
-        />
+        <EmailHtmlPreview html={renderedHtml} subject={renderedSubject} />
       ) : (
         <p style={{ color: '#aaa' }}>
           {t('Click "Render Preview" to see the rendered template.')}
@@ -389,13 +557,15 @@ function PreviewModal({ visible, open, template, onClose }: PreviewModalProps) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function EmailTemplateList() {
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<string | undefined>(undefined);
   const [showModal, setShowModal] = useState(false);
-  const [editTemplate, setEditTemplate] = useState<Template | null>(null);
-  const [previewTemplate, setPreviewTemplate] = useState<Template | null>(null);
+  const [editTemplate, setEditTemplate] = useState<EmailTemplate | null>(null);
+  const [previewTemplate, setPreviewTemplate] = useState<EmailTemplate | null>(
+    null,
+  );
 
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
@@ -405,7 +575,7 @@ export default function EmailTemplateList() {
       const resp = await SupersetClient.get({
         endpoint: `/api/v1/email-verify/templates?${params.toString()}`,
       });
-      const data: any = resp.json;
+      const data = resp.json as { result?: EmailTemplate[] };
       setTemplates(data?.result || []);
     } catch {
       message.error(t('Failed to load templates.'));
@@ -425,21 +595,27 @@ export default function EmailTemplateList() {
         endpoint: `/api/v1/email-verify/templates/${id}`,
         jsonPayload: { is_active: active },
       });
-      message.success(active ? t('Template enabled.') : t('Template disabled.'));
+      message.success(
+        active ? t('Template enabled.') : t('Template disabled.'),
+      );
       fetchTemplates();
     } catch {
       message.error(t('Failed to update template status.'));
     }
   };
 
-  const filtered = templates.filter(
-    t =>
-      !search ||
-      t.name.toLowerCase().includes(search.toLowerCase()) ||
-      t.subject.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filtered = templates.filter(tpl => {
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return (
+      tpl.name.toLowerCase().includes(q) ||
+      tpl.subject.toLowerCase().includes(q) ||
+      (tpl.chargeback_reason || '').toLowerCase().includes(q) ||
+      (tpl.sector || '').toLowerCase().includes(q)
+    );
+  });
 
-  const columns: ColumnsType<Template> = [
+  const columns: ColumnsType<EmailTemplate> = [
     {
       title: t('Name'),
       dataIndex: 'name',
@@ -451,10 +627,23 @@ export default function EmailTemplateList() {
       dataIndex: 'type',
       key: 'type',
       render: (type: string) => (
-        <Tag color={type === 'transaction_verification' ? 'gold' : 'geekblue'}>
-          {type === 'transaction_verification' ? t('Transaction') : t('Merchant')}
+        <Tag color={getTemplateTypeColor(type)}>
+          {getTemplateTypeShortLabel(type)}
         </Tag>
       ),
+    },
+    {
+      title: t('Reason / Sector'),
+      key: 'reason_sector',
+      render: (_: unknown, record: EmailTemplate) =>
+        record.chargeback_reason ? (
+          <Space wrap size={[4, 4]}>
+            <Tag color="orange">{record.chargeback_reason}</Tag>
+            {record.sector && <Tag>{record.sector}</Tag>}
+          </Space>
+        ) : (
+          '—'
+        ),
     },
     {
       title: t('Subject'),
@@ -478,9 +667,13 @@ export default function EmailTemplateList() {
       title: t('Status'),
       dataIndex: 'is_active',
       key: 'is_active',
-      render: (active: boolean, record: Template) => (
+      render: (active: boolean, record: EmailTemplate) => (
         <Popconfirm
-          title={active ? t('Disable this template?') : t('Enable this template?')}
+          title={
+            active
+              ? t('Disable this template?')
+              : t('Enable this template?')
+          }
           onConfirm={() => toggleActive(record.id, !active)}
         >
           <Switch
@@ -502,7 +695,7 @@ export default function EmailTemplateList() {
     {
       title: t('Actions'),
       key: 'actions',
-      render: (_: any, record: Template) => (
+      render: (_: unknown, record: EmailTemplate) => (
         <Space>
           <Tooltip title={t('Edit')}>
             <Button
@@ -537,9 +730,13 @@ export default function EmailTemplateList() {
         }}
       >
         <div>
-          <h2 style={{ margin: 0 }}>{t('Email Verification Templates')}</h2>
+          <h2 style={{ margin: 0 }}>
+            {t('Email Verification & Chargeback Templates')}
+          </h2>
           <p style={{ color: '#666', margin: '4px 0 0' }}>
-            {t('Manage HTML email templates for merchant verification workflows.')}
+            {t(
+              'Manage HTML email templates for merchant verification and chargeback workflows.',
+            )}
           </p>
         </div>
         <Button
@@ -558,28 +755,33 @@ export default function EmailTemplateList() {
       <Space style={{ marginBottom: 16 }}>
         <Input
           prefix={<SearchOutlined />}
-          placeholder={t('Search templates...')}
+          placeholder={t('Search templates, reasons, or sectors...')}
           value={search}
           onChange={e => setSearch(e.target.value)}
-          style={{ width: 260 }}
+          style={{ width: 280 }}
           id="email-template-search"
           allowClear
         />
         <Select
           allowClear
           placeholder={t('Filter by type')}
-          style={{ width: 200 }}
+          style={{ width: 210 }}
           value={typeFilter}
-          onChange={(v: any) => setTypeFilter(v as string | undefined)}
+          onChange={(v: string | undefined) => setTypeFilter(v)}
           id="email-template-type-filter"
         >
-          <Option value="transaction_verification">{t('Transaction Verification')}</Option>
-          <Option value="merchant_verification">{t('Merchant Verification')}</Option>
+          <Option value="transaction_verification">
+            {t('Transaction Verification')}
+          </Option>
+          <Option value="merchant_verification">
+            {t('Merchant Verification')}
+          </Option>
+          <Option value="chargeback">{t('Chargeback')}</Option>
         </Select>
         <Badge count={filtered.length} showZero color="#108ee9" />
       </Space>
 
-      <Table<Template>
+      <Table<EmailTemplate>
         rowKey="id"
         columns={columns}
         dataSource={filtered}
@@ -595,7 +797,7 @@ export default function EmailTemplateList() {
       />
 
       <PreviewModal
-        visible={!!previewTemplate}
+        visible={Boolean(previewTemplate)}
         template={previewTemplate}
         onClose={() => setPreviewTemplate(null)}
       />

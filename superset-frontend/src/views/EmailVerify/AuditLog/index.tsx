@@ -18,78 +18,65 @@
  */
 
 /**
- * Email Verification Audit Log page
+ * Email Verification & Chargeback Audit Log page
  * Route: /emailverify/logs/
  *
  * Admin-only view. Shows a paginated, filterable table of all
- * email verification send attempts with expandable payload snapshots.
+ * verification and chargeback email send attempts with expandable payload snapshots.
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
+  Button,
+  DatePicker,
+  Descriptions,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
   Table,
   Tag,
-  DatePicker,
-  Input,
-  Select,
-  Button,
-  Space,
-  message,
-  Descriptions,
-  Typography,
   Tooltip,
-  Popconfirm,
+  Typography,
+  message,
 } from 'antd';
 import {
-  SearchOutlined,
   ReloadOutlined,
+  SearchOutlined,
   SendOutlined,
 } from '@ant-design/icons';
 import { SupersetClient } from '@superset-ui/core';
 import { t } from '@apache-superset/core/translation';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import {
+  EmailAuditLogEntry,
+  getTemplateTypeColor,
+  getTemplateTypeShortLabel,
+} from 'src/components/EmailVerify/constants';
 
 const { RangePicker } = DatePicker;
 const { Option } = Select;
 const { Text, Paragraph } = Typography;
 
-interface LogEntry {
-  id: number;
-  template_id: number;
-  template_name: string | null;
-  template_type: string | null;
-  sent_by_fk: number;
-  sent_by_name: string | null;
-  recipient_email: string;
-  merchant_id: string | null;
-  dashboard_id: number | null;
-  chart_id: number | null;
-  payload_snapshot: Record<string, string>;
-  status: 'sent' | 'failed';
-  error_message: string | null;
-  sent_at: string;
-  confirmation_code: string | null;
-  cc_address: string;
-  bcc_address: string;
-}
-
 interface LogResponse {
-  result: LogEntry[];
+  result: EmailAuditLogEntry[];
   count: number;
   page: number;
   page_size: number;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Expanded row — shows payload and error
+// Expanded row — shows payload, chargeback details, and error
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ExpandedRow({ record }: { record: LogEntry }) {
-  // Parse comma/semicolon-separated email strings into individual chips
+function ExpandedRow({ record }: { record: EmailAuditLogEntry }) {
   const emailTags = (raw: string) =>
     raw
-      ? raw.split(/[,;]\s*/).map(e => e.trim()).filter(Boolean)
+      ? raw
+          .split(/[,;]\s*/)
+          .map(e => e.trim())
+          .filter(Boolean)
       : [];
 
   return (
@@ -99,8 +86,20 @@ function ExpandedRow({ record }: { record: LogEntry }) {
           {record.template_name || record.template_id}
         </Descriptions.Item>
         <Descriptions.Item label={t('Type')}>
-          {record.template_type || '—'}
+          {record.template_type
+            ? getTemplateTypeShortLabel(record.template_type)
+            : '—'}
         </Descriptions.Item>
+        {record.chargeback_reason && (
+          <Descriptions.Item label={t('Chargeback Reason')}>
+            <Tag color="orange">{record.chargeback_reason}</Tag>
+          </Descriptions.Item>
+        )}
+        {record.response_deadline && (
+          <Descriptions.Item label={t('Respond By Date')}>
+            <Tag color="volcano">{record.response_deadline}</Tag>
+          </Descriptions.Item>
+        )}
         <Descriptions.Item label={t('Confirmation Code')}>
           {record.confirmation_code ? (
             <Text code>{record.confirmation_code}</Text>
@@ -114,7 +113,14 @@ function ExpandedRow({ record }: { record: LogEntry }) {
         <Descriptions.Item label={t('Dashboard ID')}>
           {record.dashboard_id ?? '—'}
         </Descriptions.Item>
-        <Descriptions.Item label={t('Chart ID')}>{record.chart_id ?? '—'}</Descriptions.Item>
+        <Descriptions.Item label={t('Chart ID')}>
+          {record.chart_id ?? '—'}
+        </Descriptions.Item>
+        {record.zoho_ticket_id && (
+          <Descriptions.Item label={t('Zoho Ticket ID')} span={2}>
+            <Text code>{record.zoho_ticket_id}</Text>
+          </Descriptions.Item>
+        )}
 
         {/* CC recipients */}
         <Descriptions.Item label={t('CC')} span={2}>
@@ -136,7 +142,11 @@ function ExpandedRow({ record }: { record: LogEntry }) {
           {emailTags(record.bcc_address).length > 0 ? (
             <Space wrap>
               {emailTags(record.bcc_address).map(addr => (
-                <Tag key={addr} color="purple" style={{ fontFamily: 'monospace' }}>
+                <Tag
+                  key={addr}
+                  color="purple"
+                  style={{ fontFamily: 'monospace' }}
+                >
                   {addr}
                 </Tag>
               ))}
@@ -161,7 +171,9 @@ function ExpandedRow({ record }: { record: LogEntry }) {
         </Descriptions.Item>
         {record.error_message && (
           <Descriptions.Item label={t('Error')} span={2}>
-            <Paragraph style={{ color: 'red', margin: 0 }}>{record.error_message}</Paragraph>
+            <Paragraph style={{ color: 'red', margin: 0 }}>
+              {record.error_message}
+            </Paragraph>
           </Descriptions.Item>
         )}
       </Descriptions>
@@ -174,15 +186,24 @@ function ExpandedRow({ record }: { record: LogEntry }) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function EmailAuditLog() {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logs, setLogs] = useState<EmailAuditLogEntry[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resendingId, setResendingId] = useState<number | null>(null);
 
   // Filters
   const [merchantId, setMerchantId] = useState('');
-  const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
-  const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
+  const [confirmationCode, setConfirmationCode] = useState('');
+  const [templateTypeFilter, setTemplateTypeFilter] = useState<
+    string | undefined
+  >(undefined);
+  const [chargebackReasonFilter, setChargebackReasonFilter] = useState('');
+  const [dateRange, setDateRange] = useState<
+    [dayjs.Dayjs, dayjs.Dayjs] | null
+  >(null);
+  const [statusFilter, setStatusFilter] = useState<string | undefined>(
+    undefined,
+  );
 
   // Pagination
   const [page, setPage] = useState(0);
@@ -195,6 +216,11 @@ export default function EmailAuditLog() {
       params.set('page', String(page));
       params.set('page_size', String(pageSize));
       if (merchantId) params.set('merchant_id', merchantId);
+      if (confirmationCode) params.set('confirmation_code', confirmationCode);
+      if (templateTypeFilter) params.set('template_type', templateTypeFilter);
+      if (chargebackReasonFilter) {
+        params.set('chargeback_reason', chargebackReasonFilter);
+      }
       if (statusFilter) params.set('status', statusFilter);
       if (dateRange) {
         params.set('date_from', dateRange[0].format('YYYY-MM-DD'));
@@ -212,7 +238,16 @@ export default function EmailAuditLog() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, merchantId, statusFilter, dateRange]);
+  }, [
+    page,
+    pageSize,
+    merchantId,
+    confirmationCode,
+    templateTypeFilter,
+    chargebackReasonFilter,
+    statusFilter,
+    dateRange,
+  ]);
 
   useEffect(() => {
     fetchLogs();
@@ -230,20 +265,22 @@ export default function EmailAuditLog() {
         endpoint: `/api/v1/email-verify/resend/${logId}`,
         jsonPayload: {},
       });
-      const data: any = resp.json;
+      const data = resp.json as {
+        result?: { success?: boolean; error?: string };
+      };
       if (data?.result?.success) {
         message.success(t('Email resent successfully.'));
-        // Refresh the log table so the new entry appears
         fetchLogs();
       } else {
         message.error(
           t(`Resend failed: ${data?.result?.error || 'Unknown error'}`),
         );
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const errObj = e as { responseJSON?: { message?: string }; message?: string };
       const errMsg =
-        e?.responseJSON?.message ||
-        e?.message ||
+        errObj?.responseJSON?.message ||
+        errObj?.message ||
         t('Failed to resend email.');
       message.error(errMsg);
     } finally {
@@ -251,13 +288,14 @@ export default function EmailAuditLog() {
     }
   };
 
-  const columns: ColumnsType<LogEntry> = [
+  const columns: ColumnsType<EmailAuditLogEntry> = [
     {
       title: t('Sent At'),
       dataIndex: 'sent_at',
       key: 'sent_at',
       render: (d: string) => new Date(d).toLocaleString(),
-      sorter: (a, b) => new Date(a.sent_at).getTime() - new Date(b.sent_at).getTime(),
+      sorter: (a, b) =>
+        new Date(a.sent_at).getTime() - new Date(b.sent_at).getTime(),
       defaultSortOrder: 'descend',
     },
     {
@@ -289,7 +327,8 @@ export default function EmailAuditLog() {
       title: t('Template'),
       dataIndex: 'template_name',
       key: 'template_name',
-      render: (name: string | null, r: LogEntry) => name || String(r.template_id),
+      render: (name: string | null, r: EmailAuditLogEntry) =>
+        name || String(r.template_id),
     },
     {
       title: t('Type'),
@@ -297,9 +336,28 @@ export default function EmailAuditLog() {
       key: 'template_type',
       render: (type: string | null) =>
         type ? (
-          <Tag color={type === 'transaction_verification' ? 'gold' : 'geekblue'}>
-            {type === 'transaction_verification' ? t('Transaction') : t('Merchant')}
+          <Tag color={getTemplateTypeColor(type)}>
+            {getTemplateTypeShortLabel(type)}
           </Tag>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      title: t('Reason / Due Date'),
+      key: 'chargeback_meta',
+      render: (_: unknown, r: EmailAuditLogEntry) =>
+        r.chargeback_reason || r.response_deadline ? (
+          <Space direction="vertical" size={2}>
+            {r.chargeback_reason && (
+              <Tag color="orange">{r.chargeback_reason}</Tag>
+            )}
+            {r.response_deadline && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {t('Due: %s', r.response_deadline)}
+              </Text>
+            )}
+          </Space>
         ) : (
           '—'
         ),
@@ -318,11 +376,11 @@ export default function EmailAuditLog() {
       title: t('Actions'),
       key: 'actions',
       width: 100,
-      render: (_: unknown, record: LogEntry) => (
+      render: (_: unknown, record: EmailAuditLogEntry) => (
         <Popconfirm
           title={
             <span>
-              {t('Resend verification email to')}{' '}
+              {t('Resend email to')}{' '}
               <strong>{record.recipient_email}</strong>
               {t(' using the original template and variables?')}
             </span>
@@ -350,9 +408,13 @@ export default function EmailAuditLog() {
   return (
     <div style={{ padding: 24 }}>
       <div style={{ marginBottom: 24 }}>
-        <h2 style={{ margin: 0 }}>{t('Email Verification Audit Log')}</h2>
+        <h2 style={{ margin: 0 }}>
+          {t('Email Verification & Chargeback Audit Log')}
+        </h2>
         <p style={{ color: '#666', margin: '4px 0 0' }}>
-          {t('Full record of all verification emails sent through Superset.')}
+          {t(
+            'Full record of all verification and chargeback emails sent through Superset.',
+          )}
         </p>
       </div>
 
@@ -363,23 +425,58 @@ export default function EmailAuditLog() {
           value={merchantId}
           onChange={e => setMerchantId(e.target.value)}
           allowClear
-          style={{ width: 220 }}
+          style={{ width: 200 }}
           id="audit-log-merchant-filter"
+        />
+        <Input
+          prefix={<SearchOutlined />}
+          placeholder={t('Confirmation Code')}
+          value={confirmationCode}
+          onChange={e => setConfirmationCode(e.target.value)}
+          allowClear
+          style={{ width: 180 }}
+          id="audit-log-confirmation-filter"
+        />
+        <Select
+          allowClear
+          placeholder={t('Type')}
+          value={templateTypeFilter}
+          onChange={(v: string | undefined) => setTemplateTypeFilter(v)}
+          style={{ width: 190 }}
+          id="audit-log-type-filter"
+        >
+          <Option value="transaction_verification">
+            {t('Transaction Verification')}
+          </Option>
+          <Option value="merchant_verification">
+            {t('Merchant Verification')}
+          </Option>
+          <Option value="chargeback">{t('Chargeback')}</Option>
+        </Select>
+        <Input
+          placeholder={t('Chargeback Reason')}
+          value={chargebackReasonFilter}
+          onChange={e => setChargebackReasonFilter(e.target.value)}
+          allowClear
+          style={{ width: 200 }}
+          id="audit-log-reason-filter"
         />
         <Select
           allowClear
           placeholder={t('Status')}
           value={statusFilter}
-          onChange={(v: any) => setStatusFilter(v as string | undefined)}
-          style={{ width: 130 }}
+          onChange={(v: string | undefined) => setStatusFilter(v)}
+          style={{ width: 120 }}
           id="audit-log-status-filter"
         >
           <Option value="sent">{t('Sent')}</Option>
           <Option value="failed">{t('Failed')}</Option>
         </Select>
         <RangePicker
-          value={dateRange as any}
-          onChange={val => setDateRange(val as [dayjs.Dayjs, dayjs.Dayjs] | null)}
+          value={dateRange}
+          onChange={val =>
+            setDateRange(val as [dayjs.Dayjs, dayjs.Dayjs] | null)
+          }
           id="audit-log-date-filter"
         />
         <Button type="primary" onClick={handleSearch}>
@@ -389,6 +486,9 @@ export default function EmailAuditLog() {
           icon={<ReloadOutlined />}
           onClick={() => {
             setMerchantId('');
+            setConfirmationCode('');
+            setTemplateTypeFilter(undefined);
+            setChargebackReasonFilter('');
             setStatusFilter(undefined);
             setDateRange(null);
             setPage(0);
@@ -398,13 +498,15 @@ export default function EmailAuditLog() {
         </Button>
       </Space>
 
-      <Table<LogEntry>
+      <Table<EmailAuditLogEntry>
         rowKey="id"
         columns={columns}
         dataSource={logs}
         loading={loading}
         expandable={{
-          expandedRowRender: (record: LogEntry) => <ExpandedRow record={record} />,
+          expandedRowRender: (record: EmailAuditLogEntry) => (
+            <ExpandedRow record={record} />
+          ),
         }}
         scroll={{ x: 'max-content' }}
         pagination={{

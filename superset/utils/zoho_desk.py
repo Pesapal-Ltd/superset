@@ -153,6 +153,7 @@ def open_zoho_ticket(
     status: str = None,
     classification: str | None = None,
     department_id: str | None = None,
+    sub_category: str | None = None,
     max_retries: int = 3,
 ) -> dict[str, Any]:
     """Open a Zoho Desk ticket with exponential-backoff retry logic.
@@ -163,7 +164,8 @@ def open_zoho_ticket(
     config = current_app.config
 
     url: str = config.get("ZOHO_DESK_URL", "")
-    sub_category:str = config.get("ZOHO_DESK_SUBCATEGORY", "")
+    if sub_category is None:
+        sub_category = config.get("ZOHO_DESK_SUBCATEGORY", "")
     org_id: str = config.get("ZOHO_DESK_ORG_ID", "")
     if not all([url, org_id]):
         raise RuntimeError(

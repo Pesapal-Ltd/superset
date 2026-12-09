@@ -2927,6 +2927,16 @@ ZOHO_DESK_STATUS: str = os.environ.get("ZOHO_DESK_STATUS", "")
 ZOHO_DESK_COUNTRY: str = os.environ.get("ZOHO_DESK_COUNTRY", "")
 ZOHO_DESK_CLASS: str = os.environ.get("ZOHO_DESK_CLASS", "")
 ZOHO_DESK_SUBCATEGORY: str = os.environ.get("ZOHO_DESK_SUBCATEGORY", "")
+
+# Optional Chargeback email & Zoho Desk overrides.
+# Each falls back to the corresponding EMAIL_VERIFY_* / ZOHO_DESK_* setting when unset.
+CHARGEBACK_FROM_ADDRESS: str | None = os.environ.get("CHARGEBACK_FROM_ADDRESS")
+CHARGEBACK_NOTIFY_MODE: str | None = os.environ.get("CHARGEBACK_NOTIFY_MODE")
+CHARGEBACK_ZOHO_DESK_DEPT_ID: str | None = os.environ.get("CHARGEBACK_ZOHO_DESK_DEPT_ID")
+CHARGEBACK_ZOHO_DESK_CLASS: str | None = os.environ.get("CHARGEBACK_ZOHO_DESK_CLASS")
+CHARGEBACK_ZOHO_DESK_SUBCATEGORY: str | None = os.environ.get(
+    "CHARGEBACK_ZOHO_DESK_SUBCATEGORY"
+)
 def _safe_int_env(key: str) -> int | None:
     val = os.environ.get(key)
     if val:
