@@ -203,6 +203,7 @@ export default typedMemo(function DataTable<D extends object>({
                 getToggleAllPageRowsSelectedProps();
               return (
                 <th
+                  className="dt-selection-cell"
                   style={{
                     width: '40px',
                     textAlign: 'center',
@@ -211,6 +212,7 @@ export default typedMemo(function DataTable<D extends object>({
                   onClick={e => e.stopPropagation()}
                 >
                   <Checkbox
+                    className="dt-selection-checkbox"
                     checked={Boolean(checked)}
                     indeterminate={Boolean(indeterminate)}
                     onChange={e => toggleAllPageRowsSelected(e.target.checked)}
@@ -224,6 +226,7 @@ export default typedMemo(function DataTable<D extends object>({
                 row.getToggleRowSelectedProps();
               return (
                 <td
+                  className="dt-selection-cell"
                   style={{
                     width: '40px',
                     textAlign: 'center',
@@ -232,6 +235,7 @@ export default typedMemo(function DataTable<D extends object>({
                   onClick={e => e.stopPropagation()}
                 >
                   <Checkbox
+                    className="dt-selection-checkbox"
                     checked={Boolean(checked)}
                     indeterminate={Boolean(indeterminate)}
                     onChange={e => row.toggleRowSelected(e.target.checked)}

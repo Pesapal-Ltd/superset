@@ -308,6 +308,11 @@ test('toggles row checkboxes and select-all checkbox when emailVerifyEnabled is 
   expect(checkboxes).toHaveLength(3);
   const [selectAllCheckbox, firstRowCheckbox, secondRowCheckbox] = checkboxes;
 
+  expect(selectAllCheckbox.closest('th')).toHaveClass('dt-selection-cell');
+  expect(selectAllCheckbox.closest('label')).toHaveClass('dt-selection-checkbox');
+  expect(firstRowCheckbox.closest('td')).toHaveClass('dt-selection-cell');
+  expect(firstRowCheckbox.closest('label')).toHaveClass('dt-selection-checkbox');
+
   expect(selectAllCheckbox).not.toBeChecked();
   expect(firstRowCheckbox).not.toBeChecked();
   expect(secondRowCheckbox).not.toBeChecked();

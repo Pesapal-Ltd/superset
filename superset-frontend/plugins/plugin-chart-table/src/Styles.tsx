@@ -221,5 +221,49 @@ export default styled.div`
     .table-striped tbody tr.dt-row-selected:nth-of-type(even) {
       background-color: ${theme.colorPrimaryBg} !important;
     }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox .ant-checkbox-inner,
+    table tr th.dt-selection-cell .dt-selection-checkbox .ant-checkbox .ant-checkbox-inner {
+      background: ${theme.colorBgContainer} !important;
+      background-color: ${theme.colorBgContainer} !important;
+      border-color: ${theme.colorTextTertiary} !important;
+      box-shadow: none !important;
+    }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox:hover .ant-checkbox .ant-checkbox-inner,
+    table tr th.dt-selection-cell .dt-selection-checkbox:hover .ant-checkbox .ant-checkbox-inner {
+      border-color: ${theme.colorPrimary} !important;
+    }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-checked .ant-checkbox-inner,
+    table tr th.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-checked .ant-checkbox-inner {
+      background: ${theme.colorPrimary} !important;
+      background-color: ${theme.colorPrimary} !important;
+      border-color: ${theme.colorPrimary} !important;
+      box-shadow: inset 0 0 0 16px ${theme.colorPrimary} !important;
+    }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-checked .ant-checkbox-inner::after,
+    table tr th.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-checked .ant-checkbox-inner::after {
+      border-inline-end-color: ${theme.colorWhite} !important;
+      border-bottom-color: ${theme.colorWhite} !important;
+      opacity: 1 !important;
+    }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-indeterminate .ant-checkbox-inner,
+    table tr th.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-indeterminate .ant-checkbox-inner {
+      background: ${theme.colorBgContainer} !important;
+      background-color: ${theme.colorBgContainer} !important;
+      border-color: ${theme.colorPrimary} !important;
+      box-shadow: none !important;
+    }
+
+    table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-indeterminate .ant-checkbox-inner::after,
+    table tr th.dt-selection-cell .dt-selection-checkbox .ant-checkbox.ant-checkbox-indeterminate .ant-checkbox-inner::after {
+      background: ${theme.colorPrimary} !important;
+      background-color: ${theme.colorPrimary} !important;
+      box-shadow: inset 0 0 0 16px ${theme.colorPrimary} !important;
+      opacity: 1 !important;
+    }
   `}
 `;
