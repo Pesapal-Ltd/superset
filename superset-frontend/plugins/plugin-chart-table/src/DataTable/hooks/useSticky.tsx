@@ -440,7 +440,7 @@ function StickyWrap({
 function useInstance<D extends object>(instance: TableInstance<D>) {
   const {
     dispatch,
-    state: { sticky },
+    state: { sticky, selectedRowIds },
     data,
     page,
     rows,
@@ -463,9 +463,9 @@ function useInstance<D extends object>(instance: TableInstance<D>) {
   const useStickyWrap = (renderer: TableRenderer) => {
     const { width, height }: { width?: number; height?: number } =
       useMountedMemo(getTableSize, [getTableSize]) || sticky;
-    // only change of data should trigger re-render
+    // Re-render table when data, columns, or row selection change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    const table = useMemo(renderer, [page, rows, allColumns]);
+    const table = useMemo(renderer, [page, rows, allColumns, selectedRowIds]);
 
     useLayoutEffect(() => {
       if (!width || !height) {

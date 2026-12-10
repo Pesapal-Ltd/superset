@@ -37,6 +37,10 @@ import {
   useGlobalFilter,
   useColumnOrder,
   useRowSelect,
+  CellProps,
+  ColumnInstance,
+  HeaderProps,
+  Hooks,
   PluginHook,
   TableOptions,
   FilterType,
@@ -45,7 +49,7 @@ import {
 } from 'react-table';
 import { matchSorter, rankings } from 'match-sorter';
 import { isEqual } from 'lodash-es';
-import { Flex, Space } from '@superset-ui/core/components';
+import { Checkbox, Flex, Space } from '@superset-ui/core/components';
 import GlobalFilter, { GlobalFilterProps } from './components/GlobalFilter';
 import SelectPageSize, {
   SelectPageSizeProps,
@@ -185,23 +189,59 @@ export default typedMemo(function DataTable<D extends object>({
   ...moreUseTableOptions
 }: DataTableProps<D>): JSX.Element {
   const selectionHook = useCallback(
-    (hooks: any) => {
+    (tableHooksInput: Hooks<D>) => {
       if (emailVerifyEnabled) {
-        hooks.visibleColumns.push((columns: any) => [
+        tableHooksInput.visibleColumns.push(visibleCols => [
           {
             id: 'selection',
-            Header: ({ getToggleAllPageRowsSelectedProps }: any) => (
-              <th style={{ width: '40px', paddingLeft: '8px' }}>
-                <input type="checkbox" {...getToggleAllPageRowsSelectedProps()} />
-              </th>
-            ),
-            Cell: ({ row }: any) => (
-              <td style={{ width: '40px', textAlign: 'center', verticalAlign: 'middle' }}>
-                <input type="checkbox" {...row.getToggleRowSelectedProps()} />
-              </td>
-            ),
-          },
-          ...columns,
+            disableSortBy: true,
+            Header: ({
+              getToggleAllPageRowsSelectedProps,
+              toggleAllPageRowsSelected,
+            }: HeaderProps<D>) => {
+              const { checked, indeterminate, title } =
+                getToggleAllPageRowsSelectedProps();
+              return (
+                <th
+                  style={{
+                    width: '40px',
+                    textAlign: 'center',
+                    verticalAlign: 'middle',
+                  }}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <Checkbox
+                    checked={Boolean(checked)}
+                    indeterminate={Boolean(indeterminate)}
+                    onChange={e => toggleAllPageRowsSelected(e.target.checked)}
+                    aria-label={title || t('Select all rows on page')}
+                  />
+                </th>
+              );
+            },
+            Cell: ({ row }: CellProps<D>) => {
+              const { checked, indeterminate, title } =
+                row.getToggleRowSelectedProps();
+              return (
+                <td
+                  style={{
+                    width: '40px',
+                    textAlign: 'center',
+                    verticalAlign: 'middle',
+                  }}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <Checkbox
+                    checked={Boolean(checked)}
+                    indeterminate={Boolean(indeterminate)}
+                    onChange={e => row.toggleRowSelected(e.target.checked)}
+                    aria-label={title || t('Select row')}
+                  />
+                </td>
+              );
+            },
+          } as unknown as ColumnInstance<D>,
+          ...visibleCols,
         ]);
       }
     },
@@ -245,6 +285,18 @@ export default typedMemo(function DataTable<D extends object>({
   const hasPagination = initialPageSize > 0 && resultsSize > 0; // pageSize == 0 means no pagination
   const hasGlobalControl =
     hasPagination || !!searchInput || renderTimeComparisonDropdown;
+  const selectedRowIds = useMemo(() => {
+    const initialRows: unknown[] = Array.isArray(customState?.selectedRows)
+      ? customState.selectedRows
+      : [];
+    return initialRows.reduce<Record<string, boolean>>((acc, row) => {
+      const index = data.findIndex(d => isEqual(d, row));
+      if (index !== -1) {
+        acc[index] = true;
+      }
+      return acc;
+    }, {});
+  }, [customState?.selectedRows, data]);
   const initialState = {
     ...initialState_,
     // zero length means all pages, the `usePagination` plugin does not
@@ -252,22 +304,13 @@ export default typedMemo(function DataTable<D extends object>({
     // sortBy: sortByRef.current,
     sortBy: serverPagination ? sortByFromParent : sortByRef.current,
     pageSize: initialPageSize > 0 ? initialPageSize : resultsSize || 10,
+    ...(Object.keys(selectedRowIds).length > 0 ? { selectedRowIds } : {}),
   };
   const defaultWrapperRef = useRef<HTMLDivElement>(null);
   const globalControlRef = useRef<HTMLDivElement>(null);
   const paginationRef = useRef<HTMLDivElement>(null);
   const wrapperRef = userWrapperRef || defaultWrapperRef;
   const paginationData = JSON.stringify(serverPaginationData);
-  const selectedRowIds = useMemo(() => 
-    ((customState?.selectedRows as any[]) || []).reduce((acc: any, row: any) => {
-      const index = data.findIndex(d => isEqual(d, row));
-      if (index !== -1) {
-        acc[index] = true;
-      }
-      return acc;
-    }, {}),
-    [customState?.selectedRows, data]
-  );
 
   const defaultGetTableSize = useCallback(() => {
     if (wrapperRef.current) {
@@ -335,9 +378,6 @@ export default typedMemo(function DataTable<D extends object>({
       columns,
       data,
       initialState,
-      state: {
-        selectedRowIds,
-      },
       getTableSize: defaultGetTableSize,
       globalFilter: defaultGlobalFilter,
       sortTypes,
@@ -466,7 +506,7 @@ export default typedMemo(function DataTable<D extends object>({
 
   useEffect(() => {
     if (emailVerifyEnabled && onRowSelectionChange) {
-      onRowSelectionChange(selectedFlatRows.map((d: any) => d.original));
+      onRowSelectionChange(selectedFlatRows.map(d => d.original));
     }
   }, [selectedFlatRows, emailVerifyEnabled, onRowSelectionChange]);
 
@@ -572,11 +612,11 @@ export default typedMemo(function DataTable<D extends object>({
             prepareRow(row);
             const { key: rowKey, className: rowClassName, ...rowProps } = row.getRowProps();
             return (
-              <tr 
-                key={rowKey || row.id} 
-                {...rowProps} 
-                role="row" 
-                className={`${rowClassName || ''} ${(row as any).isSelected ? 'dt-row-selected' : ''}`.trim()}
+              <tr
+                key={rowKey || row.id}
+                {...rowProps}
+                role="row"
+                className={`${rowClassName || ''} ${row.isSelected ? 'dt-row-selected' : ''}`.trim()}
               >
                 {row.cells.map(cell =>
                   cell.render('Cell', { key: cell.column.id }),

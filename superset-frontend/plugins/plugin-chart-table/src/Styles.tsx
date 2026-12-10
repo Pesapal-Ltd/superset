@@ -217,7 +217,8 @@ export default styled.div`
     tr.dt-row-selected {
       background-color: ${theme.colorPrimaryBg} !important;
     }
-    .table-striped tbody tr.dt-row-selected:nth-of-type(odd) {
+    .table-striped tbody tr.dt-row-selected:nth-of-type(odd),
+    .table-striped tbody tr.dt-row-selected:nth-of-type(even) {
       background-color: ${theme.colorPrimaryBg} !important;
     }
   `}

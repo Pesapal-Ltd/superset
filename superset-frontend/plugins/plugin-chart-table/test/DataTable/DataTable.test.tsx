@@ -294,3 +294,40 @@ test('emits filtered rows again when a value changes on a row with a stable id',
   await flushRaf();
   expect(onFilteredRowsChange).toHaveBeenCalledTimes(2);
 });
+
+test('toggles row checkboxes and select-all checkbox when emailVerifyEnabled is true', () => {
+  const onRowSelectionChange = jest.fn();
+  render(
+    renderDataTable(columns, {
+      emailVerifyEnabled: true,
+      onRowSelectionChange,
+    }),
+  );
+
+  const checkboxes = screen.getAllByRole('checkbox');
+  expect(checkboxes).toHaveLength(3);
+  const [selectAllCheckbox, firstRowCheckbox, secondRowCheckbox] = checkboxes;
+
+  expect(selectAllCheckbox).not.toBeChecked();
+  expect(firstRowCheckbox).not.toBeChecked();
+  expect(secondRowCheckbox).not.toBeChecked();
+
+  fireEvent.click(firstRowCheckbox);
+  expect(firstRowCheckbox).toBeChecked();
+  expect(secondRowCheckbox).not.toBeChecked();
+  expect((selectAllCheckbox as HTMLInputElement).indeterminate).toBe(true);
+  expect(firstRowCheckbox.closest('tr')).toHaveClass('dt-row-selected');
+  expect(onRowSelectionChange).toHaveBeenLastCalledWith([data[0]]);
+
+  fireEvent.click(selectAllCheckbox);
+  expect(selectAllCheckbox).toBeChecked();
+  expect(firstRowCheckbox).toBeChecked();
+  expect(secondRowCheckbox).toBeChecked();
+  expect(onRowSelectionChange).toHaveBeenLastCalledWith(data);
+
+  fireEvent.click(selectAllCheckbox);
+  expect(selectAllCheckbox).not.toBeChecked();
+  expect(firstRowCheckbox).not.toBeChecked();
+  expect(secondRowCheckbox).not.toBeChecked();
+  expect(onRowSelectionChange).toHaveBeenLastCalledWith([]);
+});

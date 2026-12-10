@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import '@testing-library/jest-dom';
 import { useCallback } from 'react';
-import { useTable, Column } from 'react-table';
-import { act, render } from '@superset-ui/core/spec';
+import { useTable, useRowSelect, Column } from 'react-table';
+import { act, fireEvent, render, screen } from '@superset-ui/core/spec';
 import useSticky from '../../../src/DataTable/hooks/useSticky';
 
 // A value distinguishable from any real scrollbar width, so the width
@@ -284,6 +285,82 @@ test('sticky table paints once it gains a box, when first rendered inside a hidd
   } finally {
     host.remove();
     resizeObserver.restore();
+    jest.restoreAllMocks();
+  }
+});
+
+function StickySelectableTableHarness() {
+  const getTableSize = useCallback(
+    () => ({ width: MAX_WIDTH, height: MAX_HEIGHT }),
+    [],
+  );
+  const { getTableProps, headerGroups, rows, prepareRow, wrapStickyTable } =
+    useTable<Row>(
+      {
+        columns,
+        data,
+        getTableSize,
+      },
+      useSticky,
+      useRowSelect,
+    );
+
+  const renderTable = () => (
+    <table {...getTableProps()}>
+      <thead>
+        {headerGroups.map(hg => (
+          <tr {...hg.getHeaderGroupProps()} key={hg.id}>
+            <th>Select</th>
+            {hg.headers.map(col => (
+              <th {...col.getHeaderProps()} key={col.id}>
+                {col.render('Header')}
+              </th>
+            ))}
+          </tr>
+        ))}
+      </thead>
+      <tbody>
+        {rows.map(row => {
+          prepareRow(row);
+          return (
+            <tr {...row.getRowProps()} key={row.id}>
+              <td>
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${row.original.category}`}
+                  checked={row.isSelected}
+                  onChange={e => row.toggleRowSelected(e.target.checked)}
+                />
+              </td>
+              {row.cells.map(cell => (
+                <td {...cell.getCellProps()} key={cell.column.id}>
+                  {cell.render('Cell')}
+                </td>
+              ))}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+
+  return <div data-test="sticky-root">{wrapStickyTable(renderTable)}</div>;
+}
+
+test('re-renders sticky table checkboxes when row selection changes', () => {
+  mockMeasurements();
+  try {
+    render(<StickySelectableTableHarness />);
+
+    const firstCheckbox = screen.getByLabelText('Select Category 0');
+    expect(firstCheckbox).not.toBeChecked();
+
+    fireEvent.click(firstCheckbox);
+    expect(screen.getByLabelText('Select Category 0')).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('Select Category 0'));
+    expect(screen.getByLabelText('Select Category 0')).not.toBeChecked();
+  } finally {
     jest.restoreAllMocks();
   }
 });

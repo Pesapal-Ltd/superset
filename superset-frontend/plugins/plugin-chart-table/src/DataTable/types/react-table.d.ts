@@ -83,6 +83,8 @@ declare module 'react-table' {
       UseColumnOrderState<D>,
       UseStickyState {}
 
+  export interface Row<D extends object> extends UseRowSelectRowProps<D> {}
+
   // Typing from @types/react-table is incomplete
   interface TableSortByToggleProps {
     style?: CSSProperties;
