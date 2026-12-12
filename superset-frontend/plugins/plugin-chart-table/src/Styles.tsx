@@ -214,12 +214,17 @@ export default styled.div`
       border-right: none;
     }
 
-    tr.dt-row-selected {
+    tr.dt-row-selected,
+    .table-striped tbody tr.dt-row-selected:nth-of-type(odd),
+    .table-striped tbody tr.dt-row-selected:nth-of-type(even),
+    table tbody tr.dt-row-selected > td,
+    table tbody tr.dt-row-selected > td:first-child {
       background-color: ${theme.colorPrimaryBg} !important;
     }
-    .table-striped tbody tr.dt-row-selected:nth-of-type(odd),
-    .table-striped tbody tr.dt-row-selected:nth-of-type(even) {
-      background-color: ${theme.colorPrimaryBg} !important;
+
+    table tbody tr.dt-row-selected:hover > td,
+    table tbody tr.dt-row-selected:hover > td:first-child {
+      background-color: ${theme.colorPrimaryBgHover} !important;
     }
 
     table tr td.dt-selection-cell .dt-selection-checkbox .ant-checkbox .ant-checkbox-inner,
