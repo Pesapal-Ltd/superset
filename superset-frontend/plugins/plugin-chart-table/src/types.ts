@@ -77,6 +77,7 @@ export type TableChartFormData = QueryFormData & {
   email_verify_enabled?: boolean;
   settlement_enabled?: boolean;
   device_fingerprint_block_enabled?: boolean;
+  model_score_review_enabled?: boolean;
   dashboardId?: number;
   header_groups?: HeaderGroupConfig[];
 };
@@ -169,6 +170,7 @@ export interface TableChartTransformedProps<D extends DataRecord = DataRecord> {
   emailVerifyEnabled?: boolean;
   settlementEnabled?: boolean;
   deviceFingerprintBlockEnabled?: boolean;
+  modelScoreReviewEnabled?: boolean;
   customState?: any;
   // Maps column labels (used as keys in query results) back to original
   // column names for cross-filtering, so that adhoc columns with custom labels

@@ -668,6 +668,10 @@ export default function exploreReducer(
           if (params.settlement_config) {
             extraFormData.settlement_config = params.settlement_config;
           }
+          if (params.model_score_review_config) {
+            extraFormData.model_score_review_config =
+              params.model_score_review_config;
+          }
         }
       } catch (e) {
         // ignore parsing errors

@@ -237,6 +237,10 @@ class SupersetAppInitializer:  # pylint: disable=too-many-public-methods
         from superset.subjects.api import SubjectRestApi
         from superset.tags.api import TagRestApi
         from superset.themes.api import ThemeRestApi
+        from superset.model_score_review.api import (
+            ModelScoreReviewRestApi,
+            ModelScoreReviewView,
+        )
         from superset.views.device_fingerprint import (
             DeviceFingerprintRestApi,
             DeviceFingerprintView,
@@ -346,6 +350,7 @@ class SupersetAppInitializer:  # pylint: disable=too-many-public-methods
         appbuilder.add_api(EmailVerifyRestApi)
         appbuilder.add_api(SettlementRestApi)
         appbuilder.add_api(DeviceFingerprintRestApi)
+        appbuilder.add_api(ModelScoreReviewRestApi)
         appbuilder.add_api(SqlLabRestApi)
         appbuilder.add_api(SqlLabPermalinkRestApi)
         appbuilder.add_api(SubjectRestApi)
@@ -553,6 +558,7 @@ class SupersetAppInitializer:  # pylint: disable=too-many-public-methods
         appbuilder.add_view_no_menu(EmailVerifyView)
         appbuilder.add_view_no_menu(SettlementView)
         appbuilder.add_view_no_menu(DeviceFingerprintView)
+        appbuilder.add_view_no_menu(ModelScoreReviewView)
 
         # Only register the APPLICATION_ROOT-aware Swagger UI / OpenAPI spec when
         # Swagger is enabled globally (``FAB_API_SWAGGER_UI``). This preserves the
@@ -628,6 +634,15 @@ class SupersetAppInitializer:  # pylint: disable=too-many-public-methods
             category="Manage",
             category_label=_("Manage"),
             cond=lambda: self.config.get("DEVICE_FINGERPRINT_BLOCK_ENABLED", False),
+        )
+        appbuilder.add_link(
+            "Model Score Review Log",
+            label=_("Model Score Review Log"),
+            href=f"{app_root}/model-score-review/logs/",
+            icon="fa-check-square-o",
+            category="Manage",
+            category_label=_("Manage"),
+            cond=lambda: self.config.get("MODEL_SCORE_REVIEW_ENABLED", False),
         )
 
         appbuilder.add_view(

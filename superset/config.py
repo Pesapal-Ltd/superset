@@ -2976,6 +2976,83 @@ SETTLEMENT_DB_CONNECTION_ID: int | None = _safe_int_env("SETTLEMENT_DB_CONNECTIO
 SETTLEMENT_LOOKUP_QUERY: str = os.environ.get("SETTLEMENT_LOOKUP_QUERY", "")
 
 DEVICE_FINGERPRINT_BLOCK_ENABLED=False
+
+# Model Score Review
+# Global kill switch — disabled by default (fail closed).
+MODEL_SCORE_REVIEW_ENABLED: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_ENABLED", False)
+)
+# External feedback service connection settings (server-side only).
+MODEL_SCORE_REVIEW_API_BASE_URL: str = os.environ.get(
+    "MODEL_SCORE_REVIEW_API_BASE_URL", ""
+)
+MODEL_SCORE_REVIEW_API_USERNAME: str = os.environ.get(
+    "MODEL_SCORE_REVIEW_API_USERNAME", ""
+)
+MODEL_SCORE_REVIEW_API_PASSWORD: str = os.environ.get(
+    "MODEL_SCORE_REVIEW_API_PASSWORD", ""
+)  # noqa: S105
+MODEL_SCORE_REVIEW_API_TIMEOUT_SECONDS: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_API_TIMEOUT_SECONDS") or 15
+)
+MODEL_SCORE_REVIEW_API_VERIFY_SSL: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_API_VERIFY_SSL", True)
+)
+MODEL_SCORE_REVIEW_ALLOW_HTTP: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_ALLOW_HTTP", False)
+)
+MODEL_SCORE_REVIEW_TOKEN_BUFFER_SECONDS: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_TOKEN_BUFFER_SECONDS") or 60
+)
+MODEL_SCORE_REVIEW_LOOKUP_CACHE_TTL_SECONDS: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_LOOKUP_CACHE_TTL_SECONDS") or 300
+)
+
+# Review workflow defaults and constraints.
+MODEL_SCORE_REVIEW_DEFAULT_CODE_COLUMN: str = os.environ.get(
+    "MODEL_SCORE_REVIEW_DEFAULT_CODE_COLUMN", "ConfirmationCode"
+)
+MODEL_SCORE_REVIEW_ALLOWED_ROLES: list[str] = [
+    r.strip()
+    for r in os.environ.get("MODEL_SCORE_REVIEW_ALLOWED_ROLES", "").split(",")
+    if r.strip()
+]
+MODEL_SCORE_REVIEW_DEFAULT_SOURCE_CODE: str = os.environ.get(
+    "MODEL_SCORE_REVIEW_DEFAULT_SOURCE_CODE", "RISK_REVIEW"
+)
+MODEL_SCORE_REVIEW_ALLOW_SOURCE_SELECTION: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_ALLOW_SOURCE_SELECTION", True)
+)
+MODEL_SCORE_REVIEW_REQUIRE_REASON_CATEGORY: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_REQUIRE_REASON_CATEGORY", True)
+)
+MODEL_SCORE_REVIEW_REQUIRE_NOTES: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_REQUIRE_NOTES", False)
+)
+MODEL_SCORE_REVIEW_SHOW_CASE_REFERENCE: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_SHOW_CASE_REFERENCE", True)
+)
+MODEL_SCORE_REVIEW_ALLOW_INCONCLUSIVE: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_ALLOW_INCONCLUSIVE", True)
+)
+MODEL_SCORE_REVIEW_ALLOW_UNREVIEWED: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_ALLOW_UNREVIEWED", False)
+)
+MODEL_SCORE_REVIEW_MAX_BATCH_SIZE: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_MAX_BATCH_SIZE") or 100
+)
+MODEL_SCORE_REVIEW_RATE_LIMIT_MAX: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_RATE_LIMIT_MAX") or 100
+)
+MODEL_SCORE_REVIEW_RATE_LIMIT_WINDOW_SECONDS: int = (
+    _safe_int_env("MODEL_SCORE_REVIEW_RATE_LIMIT_WINDOW_SECONDS") or 3600
+)
+MODEL_SCORE_REVIEW_AUDIT_LOG_ENABLED: bool = utils.cast_to_boolean(
+    os.environ.get("MODEL_SCORE_REVIEW_AUDIT_LOG_ENABLED", True)
+)
+# Optional case-insensitive column-name hints for reading score/status context
+# directly from selected table rows in the review modal.
+MODEL_SCORE_REVIEW_ROW_CONTEXT_COLUMNS: dict[str, list[str]] | None = None
 # Whether to bump the logging level to ERROR on the flask_appbuilder package
 # Set to False if/when debugging FAB related issues like
 # permission management

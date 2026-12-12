@@ -566,6 +566,7 @@ const transformProps = (
     email_verify_enabled: emailVerifyEnabled,
     settlement_enabled: settlementEnabled,
     device_fingerprint_block_enabled: deviceFingerprintBlockEnabled,
+    model_score_review_enabled: modelScoreReviewEnabled,
   } = formData;
   // Build a mapping from column labels to original column names.
   // When a user creates an adhoc column with a custom label (e.g. sqlExpression: "state",
@@ -899,6 +900,7 @@ const transformProps = (
     emailVerifyEnabled,
     settlementEnabled,
     deviceFingerprintBlockEnabled,
+    modelScoreReviewEnabled,
     customState: chartProps.customState,
     columnLabelToNameMap,
   };

@@ -64,6 +64,7 @@ import {
 } from '../../../util/chartStateConverter';
 import { useIsChartAutoRefreshing } from 'src/dashboard/contexts/AutoRefreshContext';
 import { useDynamicCurrencyFormat } from 'src/dashboard/hooks/useDynamicCurrencyFormat';
+import { findPermission } from 'src/utils/findPermission';
 
 import SliceHeader from '../../SliceHeader';
 import MissingChart from '../../MissingChart';
@@ -604,6 +605,15 @@ const Chart = (props: ChartProps) => {
   const chartDeviceFingerprintConfig = (
     chart?.form_data as JsonObject | undefined
   )?.device_fingerprint_config as { enabled?: boolean } | undefined;
+  const chartModelScoreReviewConfig = (
+    chart?.form_data as JsonObject | undefined
+  )?.model_score_review_config as
+    | {
+        enabled?: boolean;
+        allowed_roles?: string[];
+        confirmation_code_column?: string;
+      }
+    | undefined;
 
   const globalEmailVerifyEnabled = useSelector(
     (state: RootState) =>
@@ -618,6 +628,25 @@ const Chart = (props: ChartProps) => {
       (state.dashboardInfo?.common?.conf as JsonObject)
         ?.DEVICE_FINGERPRINT_BLOCK_ENABLED,
   );
+  const globalModelScoreReviewEnabled = useSelector(
+    (state: RootState) =>
+      (state.dashboardInfo?.common?.conf as JsonObject)
+        ?.MODEL_SCORE_REVIEW_ENABLED,
+  );
+  const userRoles = useSelector((state: RootState) => state.user?.roles);
+
+  const canSubmitModelScoreReview = findPermission(
+    'can_submit',
+    'ModelScoreReview',
+    userRoles,
+  );
+  const chartReviewAllowedRoles =
+    chartModelScoreReviewConfig?.allowed_roles || [];
+  const matchesModelScoreReviewRoles =
+    chartReviewAllowedRoles.length === 0 ||
+    Object.keys(userRoles || {}).some(role =>
+      chartReviewAllowedRoles.includes(role),
+    );
 
   (formData as JsonObject).email_verify_enabled =
     globalEmailVerifyEnabled === true &&
@@ -630,6 +659,13 @@ const Chart = (props: ChartProps) => {
     chartDeviceFingerprintConfig?.enabled === true;
   (formData as JsonObject).device_fingerprint_config =
     chartDeviceFingerprintConfig;
+  (formData as JsonObject).model_score_review_enabled =
+    globalModelScoreReviewEnabled === true &&
+    chartModelScoreReviewConfig?.enabled === true &&
+    canSubmitModelScoreReview &&
+    matchesModelScoreReviewRoles;
+  (formData as JsonObject).model_score_review_config =
+    chartModelScoreReviewConfig;
 
   // Dynamically override currency_format.symbol when a native filter named
   // "Currency" is in scope for this chart. When the filter is present but

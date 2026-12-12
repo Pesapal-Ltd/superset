@@ -225,6 +225,13 @@ const BlockedFingerprintList = lazyWithRetry(
     ),
 );
 
+const ModelScoreReviewAuditLog = lazyWithRetry(
+  () =>
+    import(
+      /* webpackChunkName: "ModelScoreReviewAuditLog" */ 'src/views/ModelScoreReview/AuditLog'
+    ),
+);
+
 const UserRegistrations = lazyWithRetry(
   () =>
     import(
@@ -332,6 +339,10 @@ export const routes: Routes = [
   {
     path: '/device-fingerprint/logs/',
     Component: BlockedFingerprintList,
+  },
+  {
+    path: '/model-score-review/logs/',
+    Component: ModelScoreReviewAuditLog,
   },
 ];
 

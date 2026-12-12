@@ -77,6 +77,8 @@ import type {
 } from 'src/components/EmailVerify/constants';
 import SettlementModal from 'src/components/Settlement/SettlementModal';
 import DeviceFingerprintBlockModal from 'src/components/DeviceFingerprint/DeviceFingerprintBlockModal';
+import ModelScoreReviewModal from 'src/components/ModelScoreReview/ModelScoreReviewModal';
+import type { ModelScoreReviewChartConfig } from 'src/components/ModelScoreReview/types';
 import { useDatasetDrillInfo } from 'src/hooks/apiResources/datasets';
 import { ResourceStatus } from 'src/hooks/apiResources/apiResources';
 import { useCrossFiltersScopingModal } from '../nativeFilters/FilterBar/CrossFilters/ScopingModal/useCrossFiltersScopingModal';
@@ -211,6 +213,8 @@ const SliceHeaderControls = (
     useState<EmailSendMode>('verification');
   const [settlementModalOpen, setSettlementModalOpen] = useState(false);
   const [deviceFingerprintModalOpen, setDeviceFingerprintModalOpen] = useState(false);
+  const [modelScoreReviewModalOpen, setModelScoreReviewModalOpen] =
+    useState(false);
   const [pendingSettlementAction, setPendingSettlementAction] = useState<'hold'>('hold');
   const [openScopingModal, scopingModal] = useCrossFiltersScopingModal(
     props.slice.slice_id,
@@ -248,6 +252,12 @@ const SliceHeaderControls = (
 
   const deviceFingerprintBlockEnabled = props.formData?.device_fingerprint_block_enabled === true;
   const deviceFingerprintConfig = props.formData?.device_fingerprint_config;
+
+  const modelScoreReviewEnabled =
+    props.formData?.model_score_review_enabled === true;
+  const modelScoreReviewConfig = props.formData?.model_score_review_config as
+    | ModelScoreReviewChartConfig
+    | undefined;
 
   const selectedRows = useSelector<RootState, any[]>(
     state =>
@@ -522,6 +532,10 @@ const SliceHeaderControls = (
       }
       case MenuKeys.BlockDeviceFingerprint: {
         setDeviceFingerprintModalOpen(true);
+        break;
+      }
+      case MenuKeys.ReviewModelScore: {
+        setModelScoreReviewModalOpen(true);
         break;
       }
       default:
@@ -859,6 +873,24 @@ const SliceHeaderControls = (
     newMenuItems.push({ type: 'divider' });
   }
 
+  if (modelScoreReviewEnabled && hasRowsSelected) {
+    newMenuItems.push({
+      key: MenuKeys.ReviewModelScore,
+      label: (
+        <span data-test="review-model-score-menu-item">
+          <Icons.CheckCircleOutlined
+            css={css`
+              margin-right: 8px;
+              color: ${theme.colorPrimary};
+            `}
+          />
+          {t('Review Model Score')}
+        </span>
+      ),
+    });
+    newMenuItems.push({ type: 'divider' });
+  }
+
   if (supersetCanShare) {
     newMenuItems.push(shareMenuItems);
   }
@@ -1093,6 +1125,18 @@ const SliceHeaderControls = (
           selectedRows={selectedRows}
           deviceFingerprintConfig={deviceFingerprintConfig || { enabled: true }}
           onClose={() => setDeviceFingerprintModalOpen(false)}
+        />
+      )}
+
+      {modelScoreReviewEnabled && (
+        <ModelScoreReviewModal
+          open={modelScoreReviewModalOpen}
+          dashboardId={dashboardId}
+          chartId={slice.slice_id}
+          selectedRows={selectedRows}
+          chartConfig={modelScoreReviewConfig || { enabled: true }}
+          onClose={() => setModelScoreReviewModalOpen(false)}
+          onRefreshChart={() => props.forceRefresh(slice.slice_id, dashboardId)}
         />
       )}
 

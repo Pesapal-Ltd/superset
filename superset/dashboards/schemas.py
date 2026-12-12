@@ -244,6 +244,7 @@ class DashboardJSONMetadataSchema(Schema):
     )
     email_verify_config = fields.Dict(allow_none=True)
     settlement_config = fields.Dict(allow_none=True)
+    model_score_review_config = fields.Dict(allow_none=True)
 
     @pre_load
     def remove_show_native_filters(  # pylint: disable=unused-argument

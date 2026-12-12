@@ -48,6 +48,8 @@ import { useSelector } from 'react-redux';
 import EmailVerifyConfigPanel from 'src/dashboard/components/EmailVerifyConfig';
 import SettlementConfigPanel from 'src/dashboard/components/SettlementConfig';
 import DeviceFingerprintConfigPanel from 'src/dashboard/components/DeviceFingerprintConfig';
+import ModelScoreReviewConfigPanel from 'src/dashboard/components/ModelScoreReviewConfig';
+import { findPermission } from 'src/utils/findPermission';
 import { type TagType } from 'src/components';
 import { TagTypeEnum } from 'src/components/Tag/TagType';
 import { loadTags } from 'src/components/Tag/utils';
@@ -179,6 +181,14 @@ function PropertiesModal({
   );
   const globalDeviceFingerprintBlockEnabled = useSelector(
     (state: any) => state.explore?.common?.conf?.DEVICE_FINGERPRINT_BLOCK_ENABLED || state.common?.conf?.DEVICE_FINGERPRINT_BLOCK_ENABLED,
+  );
+  const globalModelScoreReviewEnabled = useSelector(
+    (state: any) =>
+      state.explore?.common?.conf?.MODEL_SCORE_REVIEW_ENABLED ||
+      state.common?.conf?.MODEL_SCORE_REVIEW_ENABLED,
+  );
+  const canConfigureModelScoreReview = useSelector((state: any) =>
+    findPermission('can_configure', 'ModelScoreReview', state.user?.roles),
   );
 
   const tagsAsSelectValues = useMemo(() => {
@@ -596,6 +606,29 @@ function PropertiesModal({
               try {
                 const params = JSON.parse((slice as any).params || '{}');
                 params.device_fingerprint_config = config;
+                const updatedSlice = {
+                  ...slice,
+                  params: JSON.stringify(params),
+                };
+                onSave(updatedSlice as any);
+              } catch (e) {
+                // ignore
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {/* Model Score Review */}
+      {globalModelScoreReviewEnabled && canConfigureModelScoreReview && (
+        <div style={{ marginTop: 16 }}>
+          <hr style={{ margin: '16px 0', borderColor: '#f0f0f0' }} />
+          <ModelScoreReviewConfigPanel
+            chartId={slice.slice_id}
+            onSaved={config => {
+              try {
+                const params = JSON.parse((slice as any).params || '{}');
+                params.model_score_review_config = config;
                 const updatedSlice = {
                   ...slice,
                   params: JSON.stringify(params),

@@ -186,6 +186,7 @@ export type DashboardInfo = {
       EMAIL_VERIFY_ENABLED?: boolean;
       SETTLEMENT_ENABLED?: boolean;
       DEVICE_FINGERPRINT_BLOCK_ENABLED?: boolean;
+      MODEL_SCORE_REVIEW_ENABLED?: boolean;
     };
   };
   userId: string;
@@ -219,6 +220,11 @@ export type DashboardInfo = {
       default_reason?: string;
       /** Whether to show a user-editable reason textarea. Default: true */
       require_reason_input?: boolean;
+    };
+    model_score_review_config?: {
+      enabled: boolean;
+      allowed_roles?: string[];
+      confirmation_code_column?: string;
     };
     chart_customization_config?: (
       | ChartCustomization
@@ -458,6 +464,7 @@ export enum MenuKeys {
   HoldFunds = 'hold_funds',
   ReleaseFunds = 'release_funds',
   BlockDeviceFingerprint = 'block_device_fingerprint',
+  ReviewModelScore = 'review_model_score',
   ExportPivotXlsx = 'export_pivot_xlsx',
   EmbedCode = 'embed_code',
   VersionHistory = 'version_history',

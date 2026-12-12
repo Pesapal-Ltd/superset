@@ -2387,6 +2387,11 @@ class SupersetSecurityManager(  # pylint: disable=too-many-public-methods
         "Subject",
         # FAB registers ApiKeyApi when FAB_API_KEY_ENABLED=True
         "ApiKey",
+        # Model score review permissions default to Admin only; operators grant
+        # explicit permissions to analyst roles as needed.
+        "ModelScoreReview",
+        "ModelScoreReviewView",
+        "Model Score Review Log",
     } | USER_MODEL_VIEWS
 
     ALPHA_ONLY_VIEW_MENUS = {

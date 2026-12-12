@@ -141,6 +141,7 @@ class UpdateChartCommand(UpdateMixin, BaseCommand):
                     "email_verify_config",
                     "settlement_config",
                     "device_fingerprint_config",
+                    "model_score_review_config",
                 ):
                     if config_key in old_params and config_key not in new_params:
                         new_params[config_key] = old_params[config_key]

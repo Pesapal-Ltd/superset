@@ -444,6 +444,7 @@ export default function TableChart<D extends DataRecord = DataRecord>(
     emailVerifyEnabled,
     settlementEnabled,
     deviceFingerprintBlockEnabled,
+    modelScoreReviewEnabled,
     customState,
     columnLabelToNameMap = {},
   } = props;
@@ -1788,7 +1789,10 @@ export default function TableChart<D extends DataRecord = DataRecord>(
   );
 
   const rowSelectionEnabled =
-    emailVerifyEnabled || settlementEnabled || deviceFingerprintBlockEnabled;
+    emailVerifyEnabled ||
+    settlementEnabled ||
+    deviceFingerprintBlockEnabled ||
+    modelScoreReviewEnabled;
 
   // collect client-side filtered rows for export & push snapshot to ownState (guarded)
   const [clientViewRows, setClientViewRows] = useState<DataRecord[]>([]);
