@@ -95,7 +95,9 @@ class ChartConfigSchema(Schema):
         return cleaned
 
     @validates("confirmation_code_column")
-    def validate_code_column(self, value: str | None) -> None:
+    def validate_code_column(
+        self, value: str | None, **_kwargs: Any
+    ) -> None:
         if value is not None and _CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid control characters in column name.")
 
@@ -122,7 +124,9 @@ class ReviewItemSchema(Schema):
         return cleaned
 
     @validates("confirmation_code")
-    def validate_confirmation_code(self, value: str) -> None:
+    def validate_confirmation_code(
+        self, value: str, **_kwargs: Any
+    ) -> None:
         if not value:
             raise ValidationError("confirmation_code must not be blank.")
         if _CONTROL_CHAR_RE.search(value):
@@ -197,27 +201,33 @@ class SubmitReviewRequestSchema(Schema):
         return cleaned
 
     @validates("feedback_status")
-    def validate_feedback_status(self, value: str) -> None:
+    def validate_feedback_status(self, value: str, **_kwargs: Any) -> None:
         if not value or _CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid feedback_status value.")
 
     @validates("reason_category_code")
-    def validate_reason_category(self, value: str | None) -> None:
+    def validate_reason_category(
+        self, value: str | None, **_kwargs: Any
+    ) -> None:
         if value is not None and _CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid reason_category_code value.")
 
     @validates("source_code")
-    def validate_source_code(self, value: str | None) -> None:
+    def validate_source_code(
+        self, value: str | None, **_kwargs: Any
+    ) -> None:
         if value is not None and _CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid source_code value.")
 
     @validates("case_reference")
-    def validate_case_reference(self, value: str | None) -> None:
+    def validate_case_reference(
+        self, value: str | None, **_kwargs: Any
+    ) -> None:
         if value is not None and _CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid case_reference value.")
 
     @validates("notes")
-    def validate_notes(self, value: str | None) -> None:
+    def validate_notes(self, value: str | None, **_kwargs: Any) -> None:
         if value is not None and _NOTES_CONTROL_CHAR_RE.search(value):
             raise ValidationError("Invalid control characters in notes.")
 

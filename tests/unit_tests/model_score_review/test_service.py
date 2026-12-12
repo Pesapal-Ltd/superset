@@ -198,6 +198,38 @@ def test_chart_config_schema_rejects_unknown_keys() -> None:
         schema.load({"enabled": True, "arbitrary_sql": "SELECT 1"})
 
 
+def test_chart_config_and_submit_schemas_accept_valid_payloads() -> None:
+    cfg = ChartConfigSchema().load(
+        {
+            "enabled": True,
+            "confirmation_code_column": " ConfirmationCode ",
+            "allowed_roles": [" RiskAnalyst ", ""],
+        }
+    )
+    assert cfg == {
+        "enabled": True,
+        "confirmation_code_column": "ConfirmationCode",
+        "allowed_roles": ["RiskAnalyst"],
+    }
+
+    submitted = SubmitReviewRequestSchema().load(
+        {
+            "chart_id": 107,
+            "items": [{"confirmation_code": " CONF-1 "}],
+            "feedback_status": " CONFIRMED_FRAUD ",
+            "reason_category_code": " STOLEN_CARD ",
+            "source_code": " RISK_REVIEW ",
+            "notes": " Verified ",
+            "case_reference": " CASE-1 ",
+        }
+    )
+    assert submitted["items"] == [
+        {"confirmation_code": "CONF-1", "is_reclassification": False}
+    ]
+    assert submitted["feedback_status"] == "CONFIRMED_FRAUD"
+    assert submitted["reason_category_code"] == "STOLEN_CARD"
+
+
 def test_get_authenticated_reviewer_rejects_guest_and_missing_email() -> None:
     app = _make_app()
     with app.app_context():
