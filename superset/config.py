@@ -577,6 +577,7 @@ FAB_API_SWAGGER_UI = utils.cast_to_boolean(
 # ex: http://localhost:8080/<prefix>/swagger/v1
 FAB_API_SWAGGER_UI_SUPERSET_APP_ROOT = False
 
+
 # ----------------------------------------------------
 # AUTHENTICATION CONFIG
 # ----------------------------------------------------
@@ -586,7 +587,7 @@ FAB_API_SWAGGER_UI_SUPERSET_APP_ROOT = False
 # AUTH_REMOTE_USER : Is for using REMOTE_USER from web server
 AUTH_TYPE = AUTH_OAUTH
 # AUTH_TYPE = AUTH_REMOTE_USER
-
+AUTH_API_LOGIN_ALLOW_MULTIPLE_PROVIDERS = False
 OAUTH_PROVIDERS = [
     {
         'name': 'signin-oidc',
