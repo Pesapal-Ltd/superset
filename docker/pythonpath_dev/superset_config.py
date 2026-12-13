@@ -22,10 +22,14 @@
 #
 import logging
 import os
+import sys
 from typing import Any, Callable
 
 from celery.schedules import crontab
 from flask_caching.backends.filesystemcache import FileSystemCache
+from flask_caching.backends.rediscache import RedisCache
+from urllib.parse import quote
+
 
 logger = logging.getLogger()
 
@@ -65,10 +69,13 @@ REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
 REDIS_CELERY_DB = os.getenv("REDIS_CELERY_DB", "0")
 REDIS_RESULTS_DB = os.getenv("REDIS_RESULTS_DB", "1")
+REDIS_SESSION_DB = os.getenv("REDIS_SESSION_DB", "2")
+REDIS_PASSWORD = os.environ["REDIS_PASSWORD"]  # fail fast if missing
+_redis_url = f"redis://:{quote(REDIS_PASSWORD, safe='')}@{REDIS_HOST}:{REDIS_PORT}"
 
 RESULTS_BACKEND = FileSystemCache("/app/superset_home/sqllab")
 
-AUTH_API_LOGIN_ALLOW_MULTIPLE_PROVIDERS = True
+AUTH_API_LOGIN_ALLOW_MULTIPLE_PROVIDERS = False
 
 CACHE_CONFIG = {
     "CACHE_TYPE": "RedisCache",
@@ -77,6 +84,7 @@ CACHE_CONFIG = {
     "CACHE_REDIS_HOST": REDIS_HOST,
     "CACHE_REDIS_PORT": REDIS_PORT,
     "CACHE_REDIS_DB": REDIS_RESULTS_DB,
+    "CACHE_REDIS_PASSWORD": REDIS_PASSWORD,
 }
 DATA_CACHE_CONFIG = CACHE_CONFIG
 THUMBNAIL_CACHE_CONFIG = CACHE_CONFIG
@@ -89,7 +97,7 @@ SQLALCHEMY_ENGINE_OPTIONS = {
 }
 
 class CeleryConfig:
-    broker_url = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_CELERY_DB}"
+    broker_url = f"{_redis_url}/{REDIS_CELERY_DB}"
     imports = (
         "superset.sql_lab",
         "superset.tasks.deletion_retention",
@@ -100,7 +108,7 @@ class CeleryConfig:
         "superset.tasks.settlement",
         "superset.tasks.export_dashboard_excel",
     )
-    result_backend = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_RESULTS_DB}"
+    result_backend = f"{_redis_url}/{REDIS_RESULTS_DB}"
     worker_prefetch_multiplier = 1
     task_acks_late = False
     beat_schedule = {
@@ -123,6 +131,43 @@ class CeleryConfig:
 
 
 CELERY_CONFIG = CeleryConfig
+
+# Login sessions (Flask-Session) use their own Redis client -> needs the password
+from redis import Redis  # noqa: E402
+
+SESSION_TYPE = "redis"
+SESSION_REDIS = Redis(
+    host=REDIS_HOST,
+    port=int(REDIS_PORT),
+    password=REDIS_PASSWORD,
+    db=int(REDIS_SESSION_DB),
+)
+
+# Other Redis consumers Superset may enable
+RATELIMIT_STORAGE_URI = f"{_redis_url}/3"
+GLOBAL_ASYNC_QUERIES_CACHE_BACKEND = {
+    "CACHE_TYPE": "RedisCache",
+    "CACHE_REDIS_HOST": REDIS_HOST,
+    "CACHE_REDIS_PORT": int(REDIS_PORT),
+    "CACHE_REDIS_PASSWORD": REDIS_PASSWORD,
+    "CACHE_REDIS_DB": 0,
+}
+
+# ------------------------------------------------------------- Web security
+_https = os.getenv("SUPERSET_HTTPS", "true").lower() == "true"
+
+DEBUG = False
+ENABLE_PROXY_FIX = True            # trust X-Forwarded-* from your reverse proxy
+TALISMAN_ENABLED = True            # security headers / CSP
+WTF_CSRF_ENABLED = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SECURE = _https     # SUPERSET_HTTPS=false only while testing over plain http
+SESSION_COOKIE_SAMESITE = "Lax"
+PERMANENT_SESSION_LIFETIME = 60 * 60 * 8  # 8h sessions
+
+AUTH_USER_REGISTRATION = False     # no self sign-up
+PUBLIC_ROLE_LIKE = None            # anonymous users get nothing
+PREVENT_UNSAFE_DB_CONNECTIONS = True  # block sqlite:// etc. as data sources
 
 FEATURE_FLAGS = {
     "ALERT_REPORTS": True,
@@ -192,6 +237,18 @@ SQLLAB_CTAS_NO_LIMIT = True
 
 log_level_text = os.getenv("SUPERSET_LOG_LEVEL", "INFO")
 LOG_LEVEL = getattr(logging, log_level_text.upper(), logging.INFO)
+
+if os.getenv("CYPRESS_CONFIG") == "true":
+    # When running the service as a cypress backend, we need to import the config
+    # located @ tests/integration_tests/superset_test_config.py
+    base_dir = os.path.dirname(__file__)
+    module_folder = os.path.abspath(
+        os.path.join(base_dir, "../../tests/integration_tests/")
+    )
+    sys.path.insert(0, module_folder)
+    from superset_test_config import *  # noqa
+
+    sys.path.pop(0)
 
 if superset_version := os.getenv("SUPERSET_VERSION"):
     VERSION_STRING = superset_version
