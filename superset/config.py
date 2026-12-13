@@ -2976,7 +2976,7 @@ SETTLEMENT_DB_CONNECTION_ID: int | None = _safe_int_env("SETTLEMENT_DB_CONNECTIO
 # Uses SQLAlchemy text() with a :confirmation_code bind parameter.
 SETTLEMENT_LOOKUP_QUERY: str = os.environ.get("SETTLEMENT_LOOKUP_QUERY", "")
 
-DEVICE_FINGERPRINT_BLOCK_ENABLED=False
+DEVICE_FINGERPRINT_BLOCK_ENABLED=True
 
 # Model Score Review
 # Global kill switch — disabled by default (fail closed).
